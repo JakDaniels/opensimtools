@@ -151,12 +151,23 @@ public class RegionTests
         await f.Ok("region", "set", "New Name", "MaxAgents=40", "RegionType=Mainland");
         await f.Ok("region", "set", "New Name", "RegionType=");
         Assert.Equal([KeyValuePair.Create("MaxAgents", "40")], f.Instances.Regions("A").Single().Settings);
-        Assert.Contains("use 'osctl region add/move/rename'", (await f.Osctl("region", "set", "New Name", "InternalPort=1")).Err);
+        Assert.Contains("use 'osctl region move --location/--size'", (await f.Osctl("region", "set", "New Name", "SizeX=512")).Err);
 
         await f.Ok("region", "move", "New Name", "--to", "B", "--location", "1005,1005");
         Assert.Empty(f.Instances.Regions("A"));
         var moved = f.Instances.Regions("B").Single();
         Assert.Equal((uuid, 1005, 1005, "40"), (moved.Uuid, moved.X, moved.Y, moved.Settings.Single().Value));
+
+        // Resizing in place keeps everything else; a size that would overlap a neighbour is refused.
+        await f.Ok("region", "add", "Neighbour", "--instance", "B", "--location", "1007,1005");
+        var port = f.Instances.Regions("B").Single(r => r.Name == "New Name").Port;
+        Assert.DoesNotContain("may be lost", await f.Ok("region", "move", "New Name", "--size", "512"));
+        var big = f.Instances.Regions("B").Single(r => r.Name == "New Name");
+        Assert.Equal((uuid, 1005, 1005, 512, port, "40"), (big.Uuid, big.X, big.Y, big.Size, big.Port, big.Settings.Single().Value));
+        Assert.Contains("overlaps region 'Neighbour'", (await f.Osctl("region", "move", "New Name", "--size", "1024")).Err);
+        Assert.Contains("may be lost", await f.Ok("region", "move", "New Name", "--size", "256"));
+        Assert.Contains("would stay as it is", (await f.Osctl("region", "move", "New Name", "--size", "256")).Err);
+        await f.Ok("region", "remove", "Neighbour", "--yes");
 
         Assert.Equal(1, (await f.Osctl("region", "remove", "New Name")).Exit);
         await f.Ok("region", "remove", "New Name", "--yes");
