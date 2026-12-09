@@ -117,7 +117,7 @@ public class LayoutTests
         Assert.Contains("--global", err);
         (exit, _, err) = await f.Osctl("region", "defaults", "set", "Location=1,1", "--instance", "Test1");
         Assert.Equal(2, exit);
-        Assert.Contains("region add/move/rename", err);
+        Assert.Contains("region move --location/--size", err);
 
         await f.Ok("region", "defaults", "set", "MaxAgents=40", "VoiceRoom=lobby", "--instance", "Test1");
         await f.Ok("region", "defaults", "set", "MaxPrims=20000", "--global");

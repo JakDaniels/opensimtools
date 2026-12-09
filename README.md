@@ -727,7 +727,7 @@ options, and name a command for only that branch: `osctl help --tree --options r
 | `osctl build addon add\|remove` | A build's addon modules. |
 | `osctl configset list\|show\|fetch` | Config sets. |
 | `osctl instance add\|list\|show\|delete` | Instances. |
-| `osctl region add\|list\|remove\|rename\|move\|set\|get` | Regions. `rename` and `move` keep the region's UUID, so its contents stay. |
+| `osctl region add\|list\|remove\|rename\|move\|set\|get` | Regions. `rename` and `move` keep the region's UUID, so its contents stay; `move --size 512` changes a region's size (take an OAR first when making it smaller). |
 | `osctl region defaults get\|set --global\|--instance <instance>` | Region defaults, for every region or one instance's. |
 | `osctl list` | Every instance with its regions. |
 | `osctl grid add\|list\|show\|set` | Grids of your own: a Robust instance and the config set its simulators use. |

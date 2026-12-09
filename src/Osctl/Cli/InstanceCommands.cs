@@ -400,7 +400,9 @@ internal static class InstanceCommands
         var instanceOption = InstanceOption("The instance it is in now, if region names repeat in different grids");
         var to = new Option<string?>("--to") { Description = "The instance to move it to (default: where it is)" };
         var location = new Option<string?>("--location") { Description = "A new grid location x,y (default: where it is)" };
-        var command = new Command("move", "Move a region to another instance, or to another grid location") { region, instanceOption, to, location };
+        var size = new Option<int?>("--size") { Description = "A new size in metres: 256, 512, … 4096 (default: as it is)" };
+        var command = new Command("move", "Move a region to another instance or grid location, or change its size")
+            { region, instanceOption, to, location, size };
         CliApp.SetAction(command, env, async (parse, _) =>
         {
             var (store, planner) = Planner(env, globals, parse);
@@ -410,18 +412,26 @@ internal static class InstanceCommands
             if (target.IsRobust)
                 throw new OsctlException($"'{target.Name}' is a grid's Robust instance: regions go in its simulator instances");
             var (x, y) = parse.GetValue(location) is { } text ? RegionDefinition.ParseLocation(text) : (r.X, r.Y);
-            if (target.Name == found.Instance && (x, y) == (r.X, r.Y))
-                throw new OsctlException("Give --to and/or --location: the region would stay where it is");
+            var newSize = parse.GetValue(size) ?? r.Size;
+            if (target.Name == found.Instance && (x, y) == (r.X, r.Y) && newSize == r.Size)
+                throw new OsctlException("Give --to, --location and/or --size: the region would stay as it is");
 
-            var moved = planner.Plan(target, r.Name, x, y, r.Size, r.Port, r.Uuid, r.Settings, ignore: r.Uuid);
+            var moved = planner.Plan(target, r.Name, x, y, newSize, r.Port, r.Uuid, r.Settings, ignore: r.Uuid);
             if (globals.IsDryRun(parse))
             {
-                await env.Out.WriteLineAsync($"would move region '{r.Name}' to instance '{target.Name}' at {x},{y}");
+                await env.Out.WriteLineAsync($"would move region '{r.Name}' to instance '{target.Name}' at {x},{y}, {newSize} m");
                 return 0;
             }
-            store.SaveRegions(found.Instance, store.Regions(found.Instance).Where(o => o.Uuid != r.Uuid));
-            store.SaveRegions(target.Name, [.. store.Regions(target.Name), moved]);
-            await env.Out.WriteLineAsync($"Region '{r.Name}' is now in instance '{target.Name}' at {x},{y}.");
+            if (target.Name == found.Instance)
+                store.SaveRegions(target.Name, store.Regions(target.Name).Select(o => o.Uuid == r.Uuid ? moved : o));
+            else
+            {
+                store.SaveRegions(found.Instance, store.Regions(found.Instance).Where(o => o.Uuid != r.Uuid));
+                store.SaveRegions(target.Name, [.. store.Regions(target.Name), moved]);
+            }
+            await env.Out.WriteLineAsync($"Region '{r.Name}' is now in instance '{target.Name}' at {x},{y}, {newSize} m.");
+            if (newSize < r.Size)
+                await env.Out.WriteLineAsync($"It is smaller now: objects and terrain beyond {newSize} m may be lost when it next starts; take an OAR first (osctl backup create --oar).");
             return 0;
         });
         return command;
@@ -558,7 +568,7 @@ internal static class InstanceCommands
         foreach (var (key, _) in result)
         {
             if (key is "RegionUUID" or "Location" or "InternalPort" or "SizeX" or "SizeY")
-                throw new OsctlException($"{key}: use 'osctl region add/move/rename' for a region's UUID, location, port and size");
+                throw new OsctlException($"{key}: use 'osctl region move --location/--size' for a region's location and size ('osctl region add' sets its UUID and port)");
         }
         return result;
     }

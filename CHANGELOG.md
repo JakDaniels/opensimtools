@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- osctl: `osctl region move <region> --size 512` changes a region's size; growing it is checked against its neighbours.
+
 ## 0.4.3 (2026-11-27)
 
 - osctl: regions of a simulator on one of osctl's own grids are now reached at the grid's host instead of the
