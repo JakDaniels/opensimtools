@@ -460,8 +460,9 @@ osctl instance add Voice --build sas-dev --estate-owner "Test User"
 ```
 
 `os-webrtc-sas` needs no `--repo` because it is in osctl's **add-on catalog**, which gives its repository, branch and
-patches (`--ref` and `--patches` still override them). For an add-on that is not in the catalog, give `--repo URL`
-(and `--ref`, `--patches`) as before.
+any patches (`--ref` and `--patches` override them). os-webrtc-sas works without its `core-patches/`, which fix
+OpenSim's own voice code for other voice servers; add `--patches core-patches` to apply them anyway. For an
+add-on that is not in the catalog, give `--repo URL` (and `--ref`, `--patches`) as before.
 
 The catalog ships with osctl and lists `os-webrtc-sas` (SpatialAudioServer voice), `OpenSimBirds` and
 `OpenSimTide`:

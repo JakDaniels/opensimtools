@@ -19,7 +19,7 @@ public class AddonCatalogTests
             Assert.Contains(name, list);
 
         var sas = new AddonCatalog(f.Paths).Find("os-webrtc-sas")!;
-        Assert.Equal(("https://github.com/JakDaniels/os-webrtc-sas.git", "main", "core-patches", AddonScope.Both, AddonSource.Shipped),
+        Assert.Equal(("https://github.com/JakDaniels/os-webrtc-sas.git", "main", (string?)null, AddonScope.Both, AddonSource.Shipped),
             (sas.Repository, sas.Ref, sas.Patches, sas.Scope, sas.Source));
         Assert.Contains("Startup|StunServers", sas.Required);
         Assert.Contains("SasEngine", sas.RegionKeys);
@@ -95,13 +95,13 @@ public class AddonCatalogTests
         var builds = new BuildStore(f.Paths);
 
         var output = await f.Ok("build", "addon", "add", "b1", "os-webrtc-sas");
-        Assert.Contains("From the catalog: https://github.com/JakDaniels/os-webrtc-sas.git (main), patches core-patches", output);
+        Assert.Equal("From the catalog: https://github.com/JakDaniels/os-webrtc-sas.git (main)", output.Split('\n')[0].Trim());
         await f.Ok("build", "addon", "add", "b1", "OpenSimTide", "--ref", "my-branch");
         await f.Ok("build", "addon", "add", "b1", "Other", "--repo", "https://example.org/other.git");
 
         Assert.Equal(
             [
-                new AddonDefinition("os-webrtc-sas", "https://github.com/JakDaniels/os-webrtc-sas.git", "main", "core-patches"),
+                new AddonDefinition("os-webrtc-sas", "https://github.com/JakDaniels/os-webrtc-sas.git", "main"),
                 new AddonDefinition("OpenSimTide", "https://github.com/JakDaniels/OpenSimTide.git", "my-branch"),
                 new AddonDefinition("Other", "https://example.org/other.git"),
             ],

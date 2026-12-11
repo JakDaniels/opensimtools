@@ -557,7 +557,8 @@ its progress; a failed step stops the wizard and says what was done and what was
   configuration wizard reads for the keys and their comments.
 - `osctl build addon add <build> <name>` takes the repository and patches from the catalog when `--repo` is not
   given; `osctl addon list|show|add|remove` manages the local catalog.
-- Shipped to begin with: `os-webrtc-sas` (https://github.com/JakDaniels/os-webrtc-sas, patches `core-patches`),
+- Shipped to begin with: `os-webrtc-sas` (https://github.com/JakDaniels/os-webrtc-sas; without its `core-patches`,
+  which fix OpenSim's own voice code for other voice servers and which the module does not need),
   `OpenSimBirds` (https://github.com/JakDaniels/OpenSimBirds), `OpenSimTide`
   (https://github.com/JakDaniels/OpenSimTide).
 - Trust: an add-on is code that runs inside OpenSim. Adding one to the catalog (UI or CLI) shows its repository and
