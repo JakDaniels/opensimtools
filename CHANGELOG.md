@@ -5,6 +5,11 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- osctl: the catalog's os-webrtc-sas no longer applies its `core-patches/` (the module works without them; they fix
+  OpenSim's own voice code for other voice servers); `--patches core-patches` still applies them.
+
+## 0.4.7 (2026-12-11)
+
 - osctl: an add-on catalog: `osctl addon list|show` shows known OpenSim add-ons (os-webrtc-sas, OpenSimBirds, OpenSimTide)
   and what they need in the configuration; `osctl build addon add <build> <name>` adds one without `--repo`;
   `osctl addon add|remove` keeps your own in `/etc/osctl/addons.ini`.
