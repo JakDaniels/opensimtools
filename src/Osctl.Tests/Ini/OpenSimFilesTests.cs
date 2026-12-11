@@ -24,7 +24,8 @@ public class OpenSimFilesTests
 
         foreach (var file in files)
         {
-            var doc = IniParser.ParseFile(file);
+            // As osctl reads them (a line Nini would refuse is skipped); what osctl writes must parse strictly.
+            var doc = IniParser.ParseFile(file, skipped: []);
             var back = IniParser.Parse(IniWriter.ToText(doc), file);
             foreach (var section in doc.Sections)
                 foreach (var entry in section.Entries)

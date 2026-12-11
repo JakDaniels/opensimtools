@@ -250,6 +250,12 @@ osctl reads and writes ini files the way Nini does, because Nini is what OpenSim
   matches, where OpenSim takes file system order); a non-wildcard include that matches nothing is only a warning.
   http includes (which OpenSim reads as XML) are not supported.
 - OpenSim expands `${Section|Key}` itself after loading, so osctl leaves those untouched.
+- One deliberate difference: in a config set's files (OpenSim's own `.ini`/`.ini.example` files, their includes,
+  downloaded files once fetched), a line with no `=` that is not a section or comment is **skipped with a warning**,
+  where Nini stops. OpenSim never reads those files itself (osctl writes the merged `OpenSim.ini`), and one typo
+  upstream should not stop every instance of a build: OpenSim master's PhysX commit (0acb9f4e65, 2026-12-06) put
+  `\t: experimental. Only use to test` into `OpenSim.ini.example`. The files you write (overrides, instance and
+  osctl settings) stay strict, and so does the check of a download.
 
 ## Config sets and grids
 

@@ -22,6 +22,22 @@ public class IniLoaderTests
     }
 
     [Fact]
+    public void ALineNiniWouldRefuseIsSkippedWithAWarning()
+    {
+        // OpenSim master's OpenSim.ini.example once had "\t: experimental. Only use to test" (':' for ';').
+        using var dir = new TempDir();
+        dir.Write("OpenSim.ini.example", "[Startup]\n\t; physics = ubODE\n\t: experimental. Only use to test\n    physics = BulletSim\n");
+
+        var result = IniLoader.Load(["OpenSim.ini.example"], dir.Path);
+
+        Assert.Equal("BulletSim", result.Document.Get("Startup", "physics"));
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains("OpenSim.ini.example:3: skipped a line", warning);
+        Assert.EndsWith(": experimental. Only use to test", warning);
+        Assert.Throws<IniParseException>(() => IniParser.ParseFile(Path.Combine(dir.Path, "OpenSim.ini.example")));   // strict elsewhere
+    }
+
+    [Fact]
     public void IncludesLoadAfterTheGivenFilesInTheOrderFound()
     {
         using var dir = new TempDir();
