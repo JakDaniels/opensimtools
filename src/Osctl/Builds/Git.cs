@@ -49,6 +49,10 @@ public sealed class Git(IProcessRunner runner)
     public async Task<string> SubjectAsync(string dir, string commit, CancellationToken ct) =>
         (await RunAsync(["-C", dir, "log", "-1", "--format=%s", commit], change: false, ct)).StandardOutput.Trim();
 
+    /// <summary>Whether a commit has a file (a path from the repository's top).</summary>
+    public async Task<bool> HasFileAsync(string dir, string commit, string path, CancellationToken ct) =>
+        (await runner.RunAsync("git", ["-C", dir, "cat-file", "-e", $"{commit}:{path}"], cancellationToken: ct)).Succeeded;
+
     /// <summary>Checks out a commit and removes everything git does not track (osctl owns these clones).</summary>
     public async Task CheckoutCleanAsync(string dir, string commit, CancellationToken ct)
     {

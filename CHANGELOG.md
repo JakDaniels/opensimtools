@@ -5,6 +5,12 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- osctl: builds can be made for .NET 8 or .NET 10 (`build add --dotnet`, new `build set`); each release records the
+  .NET it was built for, `start` refuses when that runtime is missing, and `doctor` checks the SDK and runtimes the
+  builds need instead of assuming .NET 8.
+
+## 0.4.8 (2026-12-11)
+
 - osctl: the catalog's os-webrtc-sas no longer applies its `core-patches/` (the module works without them; they fix
   OpenSim's own voice code for other voice servers); `--patches core-patches` still applies them.
 

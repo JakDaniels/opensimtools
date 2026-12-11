@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Text.RegularExpressions;
+using Osctl.Builds;
 using Osctl.Databases;
 using Osctl.Ini;
 using Osctl.Processes;
@@ -28,17 +29,15 @@ public sealed partial class Doctor(IProcessRunner runner, OsctlPaths paths, IDat
     /// <summary>tmux 3.3 added <c>server-access</c>, which the group-shared consoles use.</summary>
     public static readonly Version MinimumTmux = new(3, 3);
 
-    /// <summary>OpenSim targets net8.0 (runprebuild.sh) and rolls forward only within 8.x.</summary>
-    public const int OpenSimRuntimeMajor = 8;
-
     public async Task<IReadOnlyList<CheckResult>> RunAsync(CancellationToken cancellationToken = default)
     {
         var results = new List<CheckResult>();
         var settings = CheckSettings(results);
         results.Add(await CheckGit(cancellationToken));
         results.Add(await CheckTmux(cancellationToken));
-        results.Add(await CheckDotnetSdk(cancellationToken));
-        results.Add(await CheckDotnetRuntime(cancellationToken));
+        var needed = NeededDotnet();
+        results.Add(await CheckDotnetSdk(needed, cancellationToken));
+        results.AddRange(await CheckDotnetRuntimes(needed, cancellationToken));
         results.Add(await CheckLibgdiplus(cancellationToken));
         results.Add(await CheckMariaDbClient(cancellationToken));
         results.Add(await CheckSqlite(cancellationToken));
@@ -93,34 +92,62 @@ public sealed partial class Doctor(IProcessRunner runner, OsctlPaths paths, IDat
             : new("tmux", CheckStatus.Failed, $"{FirstLine(r.StandardOutput)} is too old; {MinimumTmux} or later is needed");
     }
 
-    private async Task<CheckResult> CheckDotnetSdk(CancellationToken ct)
+    /// <summary>
+    /// The .NET major versions this machine's builds need: each build's current release (what it was built for),
+    /// or what its definition asks for, or OpenSim's default. Just the default when there are no builds yet.
+    /// </summary>
+    public SortedSet<int> NeededDotnet()
     {
-        var r = await runner.RunAsync("dotnet", ["--list-sdks"], cancellationToken: ct);
-        if (r.NotFound)
-            return new(".NET SDK", CheckStatus.Failed, "dotnet not found", $"sudo apt install dotnet-sdk-{OpenSimRuntimeMajor}.0");
-        var sdks = Lines(r.StandardOutput).Select(l => l.Split(' ')[0]).ToList();
-        var usable = sdks.Where(v => ParseVersion(v)?.Major >= OpenSimRuntimeMajor).ToList();
-        return usable.Count > 0
-            ? new(".NET SDK", CheckStatus.Ok, string.Join(", ", usable))
-            : new(".NET SDK", CheckStatus.Failed, $"no .NET SDK {OpenSimRuntimeMajor} or later (needed to build OpenSim)",
-                $"sudo apt install dotnet-sdk-{OpenSimRuntimeMajor}.0");
+        var store = new BuildStore(paths);
+        var needed = new SortedSet<int>();
+        foreach (var name in store.Names())
+        {
+            int? major = null;
+            if (store.Current(name) is { } release)
+                major = Dotnet.Read(Path.Combine(store.ReleaseDir(name, release), "bin")) is { Major: > 0 } f ? f.Major : null;
+            if (major is null)
+            {
+                try { major = store.Load(name).Dotnet; }
+                catch (OsctlException) { }
+            }
+            needed.Add(major ?? Dotnet.DefaultMajor);
+        }
+        if (needed.Count == 0)
+            needed.Add(Dotnet.DefaultMajor);
+        return needed;
     }
 
-    private async Task<CheckResult> CheckDotnetRuntime(CancellationToken ct)
+    private static string Majors(IEnumerable<int> majors) => string.Join(" and ", majors.Select(m => $".NET {m}"));
+
+    private async Task<CheckResult> CheckDotnetSdk(SortedSet<int> needed, CancellationToken ct)
     {
-        const string name = ".NET 8 runtime";
-        var r = await runner.RunAsync("dotnet", ["--list-runtimes"], cancellationToken: ct);
-        if (r.NotFound)
-            return new(name, CheckStatus.Failed, "dotnet not found", $"sudo apt install dotnet-runtime-{OpenSimRuntimeMajor}.0");
-        var versions = Lines(r.StandardOutput)
-            .Select(l => l.Split(' '))
-            .Where(p => p.Length >= 2 && p[0] == "Microsoft.NETCore.App" && ParseVersion(p[1])?.Major == OpenSimRuntimeMajor)
-            .Select(p => p[1])
-            .ToList();
-        return versions.Count > 0
-            ? new(name, CheckStatus.Ok, string.Join(", ", versions))
-            : new(name, CheckStatus.Failed, $"Microsoft.NETCore.App {OpenSimRuntimeMajor}.x not installed (OpenSim runs on it)",
-                $"sudo apt install dotnet-runtime-{OpenSimRuntimeMajor}.0");
+        // An SDK builds for its own .NET and every earlier one, so the newest needed decides.
+        var newest = needed.Max;
+        var sdks = await Dotnet.SdksAsync(runner, ct);
+        if (sdks is null)
+            return new(".NET SDK", CheckStatus.Failed, "dotnet not found", $"sudo apt install dotnet-sdk-{newest}.0");
+        var usable = sdks.Where(v => Dotnet.MajorOf(v) >= newest).ToList();
+        return usable.Count > 0
+            ? new(".NET SDK", CheckStatus.Ok, string.Join(", ", usable))
+            : new(".NET SDK", CheckStatus.Failed,
+                $"no .NET SDK {newest} or later (needed to build for {Majors(needed)}; installed: {(sdks.Count == 0 ? "none" : string.Join(", ", sdks))})",
+                $"sudo apt install dotnet-sdk-{newest}.0");
+    }
+
+    private async Task<IEnumerable<CheckResult>> CheckDotnetRuntimes(SortedSet<int> needed, CancellationToken ct)
+    {
+        var runtimes = await Dotnet.RuntimesAsync(runner, ct);
+        return needed.Select(major =>
+        {
+            var name = $".NET {major} runtime";
+            if (runtimes is null)
+                return new CheckResult(name, CheckStatus.Failed, "dotnet not found", $"sudo apt install dotnet-runtime-{major}.0");
+            var versions = runtimes.Where(v => Dotnet.MajorOf(v) == major).ToList();
+            return versions.Count > 0
+                ? new CheckResult(name, CheckStatus.Ok, string.Join(", ", versions))
+                : new CheckResult(name, CheckStatus.Failed, $"{Dotnet.RuntimeName} {major}.x not installed (OpenSim builds here run on it)",
+                    $"sudo apt install dotnet-runtime-{major}.0");
+        }).ToList();
     }
 
     private async Task<CheckResult> CheckLibgdiplus(CancellationToken ct)

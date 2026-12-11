@@ -16,6 +16,7 @@ internal static class BuildCommands
         build.Add(Add(env, globals));
         build.Add(Addon(env, globals));
         build.Add(List(env, globals));
+        build.Add(Set(env, globals));
         build.Add(Show(env, globals));
         build.Add(Update(env, globals));
         build.Add(Rollback(env, globals));
@@ -32,7 +33,8 @@ internal static class BuildCommands
         var gitRef = new Option<string>("--ref") { Description = "Branch, tag or commit (default: the repository's default branch)" };
         var patches = new Option<string?>("--patches") { Description = "A directory of *.patch files to apply (relative to /etc/osctl/builds)" };
         var keep = new Option<int>("--keep") { Description = "How many releases to keep", DefaultValueFactory = _ => BuildDefinition.DefaultKeepReleases };
-        var command = new Command("add", "Define a new build (then 'osctl build update' builds it)") { name, repo, gitRef, patches, keep };
+        var dotnet = DotnetOption();
+        var command = new Command("add", "Define a new build (then 'osctl build update' builds it)") { name, repo, gitRef, patches, keep, dotnet };
         CliApp.SetAction(command, env, async (parse, _) =>
         {
             var store = new BuildStore(globals.Paths(parse));
@@ -43,7 +45,8 @@ internal static class BuildCommands
                 throw new OsctlException("--keep must be 1 or more");
 
             var definition = new BuildDefinition(buildName, Repository(parse.GetRequiredValue(repo)), [],
-                parse.GetValue(gitRef) ?? BuildDefinition.DefaultRef, parse.GetValue(patches), parse.GetValue(keep));
+                parse.GetValue(gitRef) ?? BuildDefinition.DefaultRef, parse.GetValue(patches), parse.GetValue(keep),
+                Dotnet: DotnetValue(parse, dotnet));
             await SaveAsync(env, globals, parse, store, definition);
             if (!globals.IsDryRun(parse))
                 await env.Out.WriteLineAsync($"Build '{buildName}' defined. 'osctl build update {buildName}' builds it.");
@@ -105,6 +108,50 @@ internal static class BuildCommands
         return addon;
     }
 
+    private static Option<string?> DotnetOption() => new("--dotnet")
+    {
+        Description = $"The .NET to build OpenSim and its addons for: 8 or 10 ('default' in build set: OpenSim's own, today {Dotnet.DefaultMajor})",
+    };
+
+    private static int? DotnetValue(ParseResult parse, Option<string?> option) =>
+        parse.GetValue(option) is { } text ? CheckDotnet(text) : null;
+
+    private static int CheckDotnet(string text) =>
+        BuildDefinition.ParseDotnet(text) ?? throw new OsctlException($"--dotnet {text}: expected a .NET major version such as 8 or 10");
+
+    private static Command Set(CliEnvironment env, GlobalOptions globals)
+    {
+        var name = BuildName();
+        var dotnet = DotnetOption();
+        var gitRef = new Option<string?>("--ref") { Description = "Branch, tag or commit to build from" };
+        var keep = new Option<int?>("--keep") { Description = "How many releases to keep" };
+        var command = new Command("set", "Change a build's definition; its next 'osctl build update' uses it") { name, dotnet, gitRef, keep };
+        CliApp.SetAction(command, env, async (parse, _) =>
+        {
+            var store = new BuildStore(globals.Paths(parse));
+            var definition = store.Load(parse.GetRequiredValue(name));
+            var changed = definition;
+            if (parse.GetValue(dotnet) is { } d)
+                changed = changed with { Dotnet = d is "default" ? null : CheckDotnet(d) };
+            if (parse.GetValue(gitRef) is { } r)
+                changed = changed with { Ref = r };
+            if (parse.GetValue(keep) is { } k)
+                changed = k < 1 ? throw new OsctlException("--keep must be 1 or more") : changed with { KeepReleases = k };
+            if (changed == definition)
+                throw new OsctlException("Nothing to change: give --dotnet, --ref or --keep");
+
+            await SaveAsync(env, globals, parse, store, changed);
+            if (globals.IsDryRun(parse))
+                return 0;
+            if (changed.Dotnet != definition.Dotnet && changed.Prebuild != BuildDefinition.DefaultPrebuild)
+                await env.Error.WriteLineAsync(
+                    $"osctl: warning: build '{changed.Name}' has its own Prebuild ('{changed.Prebuild}'), which decides the .NET it builds for; Dotnet = only checks the result");
+            await env.Out.WriteLineAsync($"Build '{changed.Name}' changed. 'osctl build update {changed.Name}' builds a release from it.");
+            return 0;
+        });
+        return command;
+    }
+
     private static Command List(CliEnvironment env, GlobalOptions globals)
     {
         var json = new Option<bool>("--json") { Description = "Print the builds as JSON" };
@@ -119,9 +166,10 @@ internal static class BuildCommands
             else if (infos.Count == 0)
                 await env.Out.WriteLineAsync("No builds yet: 'osctl build add <name> --repo <url>' defines one.");
             else
-                Table.Write(env.Out, ["BUILD", "REF", "CURRENT", "COMMIT", "RELEASES", "REPOSITORY"],
+                Table.Write(env.Out, ["BUILD", "REF", "DOTNET", "CURRENT", "COMMIT", "RELEASES", "REPOSITORY"],
                     infos.Select(i => (IReadOnlyList<string>)
-                        [i.Name, i.Ref, i.Current ?? "-", i.Commit ?? "-", i.Releases.Count.ToString(), i.Repository]));
+                        [i.Name, i.Ref, i.CurrentTfm ?? (i.Dotnet is { } d ? $"({d})" : "-"), i.Current ?? "-", i.Commit ?? "-",
+                         i.Releases.Count.ToString(), i.Repository]));
             return 0;
         });
         return command;
@@ -146,6 +194,14 @@ internal static class BuildCommands
             await o.WriteLineAsync($"Build:      {info.Name} ({store.DefinitionFile(info.Name)})");
             await o.WriteLineAsync($"Repository: {info.Repository}");
             await o.WriteLineAsync($"Ref:        {info.Ref}");
+            await o.WriteLineAsync($".NET:       {info.Dotnet switch
+            {
+                { } d => d.ToString(),
+                null when info.Prebuild != BuildDefinition.DefaultPrebuild => "whatever its Prebuild builds for",
+                null => $"OpenSim's default ({Dotnet.DefaultMajor} today)",
+            }}");
+            if (info.Prebuild != BuildDefinition.DefaultPrebuild)
+                await o.WriteLineAsync($"Prebuild:   {info.Prebuild}");
             if (info.Patches is not null)
                 await o.WriteLineAsync($"Patches:    {info.Patches}");
             foreach (var addon in info.Addons)
@@ -155,7 +211,7 @@ internal static class BuildCommands
             if (info.Releases.Count == 0)
                 await o.WriteLineAsync("  none yet ('osctl build update' builds one)");
             foreach (var r in info.Releases)
-                await o.WriteLineAsync($"  {(r.Current ? "*" : " ")} {r.Name}  {r.Subject}");
+                await o.WriteLineAsync($"  {(r.Current ? "*" : " ")} {r.Name}  {r.Tfm ?? "?",-7} {r.Subject}");
             return 0;
         });
         return command;
@@ -295,7 +351,8 @@ internal static class BuildCommands
         store.Save(definition);
     }
 
-    internal sealed record ReleaseInfo(string Name, bool Current, string? Commit, string? Subject, DateTimeOffset? Created);
+    internal sealed record ReleaseInfo(string Name, bool Current, string? Commit, string? Subject, DateTimeOffset? Created,
+        string? Tfm, string? Runtime);
 
     internal sealed record BuildInfo(
         string Name,
@@ -306,7 +363,10 @@ internal static class BuildCommands
         IReadOnlyList<AddonDefinition> Addons,
         string? Current,
         string? Commit,
-        IReadOnlyList<ReleaseInfo> Releases);
+        IReadOnlyList<ReleaseInfo> Releases,
+        int? Dotnet,
+        string Prebuild,
+        string? CurrentTfm);
 
     private static BuildInfo Describe(BuildStore store, BuildDefinition definition)
     {
@@ -315,11 +375,15 @@ internal static class BuildCommands
             .Select(r =>
             {
                 var m = store.Manifest(definition.Name, r);
-                return new ReleaseInfo(r, r == current, m?.Commit, m?.Subject, m?.Created);
+                // Releases made before osctl recorded it: read the release itself.
+                var f = m?.Framework ?? Dotnet.Read(Path.Combine(store.ReleaseDir(definition.Name, r), "bin"));
+                return new ReleaseInfo(r, r == current, m?.Commit, m?.Subject, m?.Created, f?.Tfm,
+                    f is null ? null : $"{f.Name} {f.Version}");
             })
             .ToList();
         var currentCommit = releases.FirstOrDefault(r => r.Current)?.Commit;
         return new BuildInfo(definition.Name, definition.Repository, definition.Ref, definition.Patches, definition.KeepReleases,
-            definition.Addons, current, currentCommit is { Length: > 10 } c ? c[..10] : currentCommit, releases);
+            definition.Addons, current, currentCommit is { Length: > 10 } c ? c[..10] : currentCommit, releases,
+            definition.Dotnet, definition.Prebuild, releases.FirstOrDefault(r => r.Current)?.Tfm);
     }
 }

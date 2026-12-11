@@ -57,6 +57,38 @@ public class DoctorTests
     }
 
     [Fact]
+    public async Task ABuildForDotnet10NeedsThe10RuntimeAndSdk()
+    {
+        using var dir = new TempDir();
+        dir.Write("etc/osctl/builds/n10.ini", "[Build]\nRepository = https://example.invalid/opensim.git\nDotnet = 10\n");
+        var runner = HealthyMachine()
+            .Answer("dotnet --list-sdks", "8.0.134 [/usr/lib/dotnet/sdk]\n")
+            .Answer("dotnet --list-runtimes", "Microsoft.NETCore.App 8.0.34 [/x]\n");
+        var results = await Run(runner, dir);
+
+        Assert.Equal(CheckStatus.Failed, Check(results, ".NET SDK").Status);
+        Assert.Equal("sudo apt install dotnet-sdk-10.0", Check(results, ".NET SDK").Hint);
+        Assert.Equal(CheckStatus.Failed, Check(results, ".NET 10 runtime").Status);
+        Assert.DoesNotContain(results, r => r.Name == ".NET 8 runtime");
+    }
+
+    [Fact]
+    public async Task EachBuildsReleaseDecidesTheRuntimesNeeded()
+    {
+        using var dir = new TempDir();
+        dir.Write("etc/osctl/builds/a.ini", "[Build]\nRepository = https://example.invalid/opensim.git\n");
+        dir.Write("etc/osctl/builds/b.ini", "[Build]\nRepository = https://example.invalid/opensim.git\n");
+        // b asks for nothing, but its current release was built for .NET 10 (a hand-set Prebuild, say).
+        dir.Write("var/lib/osctl/builds/b/releases/r1/bin/OpenSim.runtimeconfig.json",
+            """{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}""");
+        Directory.CreateSymbolicLink(Path.Combine(dir.Path, "var/lib/osctl/builds/b/current"), "releases/r1");
+        var results = await Run(HealthyMachine(), dir);
+
+        Assert.Equal(CheckStatus.Ok, Check(results, ".NET 8 runtime").Status);
+        Assert.Equal("10.0.15", Check(results, ".NET 10 runtime").Detail);
+    }
+
+    [Fact]
     public async Task MissingOptionalThingsAreWarnings()
     {
         using var dir = new TempDir();

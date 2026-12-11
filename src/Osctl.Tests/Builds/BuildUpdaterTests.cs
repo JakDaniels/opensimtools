@@ -31,6 +31,53 @@ public class BuildUpdaterTests
     }
 
     [Fact]
+    public async Task TheReleaseRecordsTheDotnetItWasBuiltFor()
+    {
+        using var f = new BuildFixture();
+        var result = await f.Updater().UpdateAsync(f.Definition(), force: false);
+
+        var framework = f.Store.Manifest("test", result.Release!)!.Framework!;
+        Assert.Equal("net8.0", framework.Tfm);
+        Assert.Equal("Microsoft.NETCore.App 8.0.0", $"{framework.Name} {framework.Version}");
+        Assert.Contains("built for net8.0", f.Output.ToString());
+    }
+
+    [Fact]
+    public async Task Dotnet10UsesTheNet10ScriptWhenTheCommitHasIt()
+    {
+        using var f = new BuildFixture();
+        var definition = f.Definition() with { Dotnet = 10 };
+
+        // No runprebuildnet10.sh yet: the default script, with a note and a warning about the result.
+        var first = await f.Updater().UpdateAsync(definition, force: false);
+        Assert.Equal("net8.0", f.Store.Manifest("test", first.Release!)!.Framework!.Tfm);
+        Assert.Contains("no runprebuildnet10.sh", f.Output.ToString());
+        Assert.Contains("asks for .NET 10", f.Output.ToString());
+
+        f.CommitNet10Script();
+        f.Time.Advance(TimeSpan.FromMinutes(1));
+        var second = await f.Updater().UpdateAsync(definition, force: false);
+        var manifest = f.Store.Manifest("test", second.Release!)!;
+        Assert.Equal("net10.0", manifest.Framework!.Tfm);
+        Assert.Equal("sh runprebuildnet10.sh", manifest.Prebuild);
+
+        // The same commit for .NET 8 is a different release, built with the default script.
+        f.Time.Advance(TimeSpan.FromMinutes(1));
+        var eight = await f.Updater().UpdateAsync(definition with { Dotnet = 8 }, force: false);
+        Assert.Equal(BuildUpdateOutcome.Built, eight.Outcome);
+        Assert.Equal("net8.0", f.Store.Manifest("test", eight.Release!)!.Framework!.Tfm);
+    }
+
+    [Fact]
+    public async Task AHandSetPrebuildWinsOverDotnet()
+    {
+        using var f = new BuildFixture();
+        f.CommitNet10Script();
+        var result = await f.Updater().UpdateAsync(f.Definition() with { Dotnet = 10, Prebuild = "sh ./runprebuild.sh" }, force: false);
+        Assert.Equal("net8.0", f.Store.Manifest("test", result.Release!)!.Framework!.Tfm);
+    }
+
+    [Fact]
     public async Task NothingChangedMeansUpToDateUnlessForced()
     {
         using var f = new BuildFixture();

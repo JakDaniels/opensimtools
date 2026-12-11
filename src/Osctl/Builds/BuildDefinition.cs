@@ -21,7 +21,8 @@ public sealed record AddonDefinition(string Name, string Repository, string Ref 
 ///     Ref = master                 ; a branch, tag or commit; HEAD = the repository's default branch
 ///     Patches = sas-dev-patches    ; optional: a directory of *.patch files (relative to /etc/osctl/builds)
 ///     KeepReleases = 3
-///     Prebuild = sh runprebuild.sh
+///     Dotnet = 10                  ; optional: the .NET it is built for (8 or 10; default OpenSim's, 8 for now)
+///     Prebuild = sh runprebuild.sh ; when left at this, Dotnet = 10 uses runprebuildnet10.sh instead
 ///     Compile = dotnet build -c Release OpenSim.sln
 /// [Addon os-webrtc-sas]
 ///     Repository = https://github.com/JakDaniels/os-webrtc-sas.git
@@ -37,7 +38,8 @@ public sealed record BuildDefinition(
     string? Patches = null,
     int KeepReleases = BuildDefinition.DefaultKeepReleases,
     string Prebuild = BuildDefinition.DefaultPrebuild,
-    string Compile = BuildDefinition.DefaultCompile)
+    string Compile = BuildDefinition.DefaultCompile,
+    int? Dotnet = null)
 {
     public const string DefaultRef = "HEAD";
     public const int DefaultKeepReleases = 3;
@@ -65,6 +67,10 @@ public sealed record BuildDefinition(
             && (!int.TryParse(keepText, NumberStyles.Integer, CultureInfo.InvariantCulture, out keep) || keep < 1))
             throw new OsctlException($"{path}: [{BuildSection}] KeepReleases = {keepText}: expected a whole number, 1 or more");
 
+        int? dotnet = null;
+        if (NonEmpty(build["Dotnet"]) is { } dotnetText)
+            dotnet = ParseDotnet(dotnetText) ?? throw new OsctlException($"{path}: [{BuildSection}] Dotnet = {dotnetText}: expected a .NET major version such as 8 or 10");
+
         var addons = new List<AddonDefinition>();
         foreach (var section in doc.Sections.Where(s => s.Name.StartsWith(AddonPrefix, StringComparison.Ordinal)))
         {
@@ -81,8 +87,13 @@ public sealed record BuildDefinition(
             NonEmpty(build["Patches"]),
             keep,
             NonEmpty(build["Prebuild"]) ?? DefaultPrebuild,
-            NonEmpty(build["Compile"]) ?? DefaultCompile);
+            NonEmpty(build["Compile"]) ?? DefaultCompile,
+            dotnet);
     }
+
+    /// <summary>A .NET major version (8, 10, …), or null if the text is not one.</summary>
+    public static int? ParseDotnet(string text) =>
+        int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var major) && major is >= 5 and <= 99 ? major : null;
 
     public IniDocument ToIni()
     {
@@ -92,6 +103,8 @@ public sealed record BuildDefinition(
         if (Patches is not null)
             doc.Set(BuildSection, "Patches", Patches);
         doc.Set(BuildSection, "KeepReleases", KeepReleases.ToString(CultureInfo.InvariantCulture));
+        if (Dotnet is { } major)
+            doc.Set(BuildSection, "Dotnet", major.ToString(CultureInfo.InvariantCulture));
         doc.Set(BuildSection, "Prebuild", Prebuild);
         doc.Set(BuildSection, "Compile", Compile);
         foreach (var addon in Addons)
