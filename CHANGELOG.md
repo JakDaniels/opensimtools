@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.5.0 (2026-12-11)
+
 - osctl: `osctl web`, a web interface for the machine's admins (`osctl-web.service`, localhost:8180 by default; set a
   password with `sudo osctl web set-password`). It shows instances, regions on a map, grids, builds, the add-on
   catalog, config sets, backups, schedules, visitors and `doctor`, plus each instance's configuration (where every
