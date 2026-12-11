@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.CommandLine;
+using System.Text.Json;
 using Osctl.Ini;
 using Osctl.Instances;
 
@@ -111,13 +112,23 @@ internal static class ConfigCommands
         var sections = new Option<string[]>("--section") { Description = "Only these sections", AllowMultipleArgumentsPerToken = true };
         var regions = new Option<bool>("--regions") { Description = "Show the generated Regions.ini instead" };
         var secrets = ShowSecrets();
-        var command = new Command("show", "Show the configuration the instance would start with now") { instance, sections, regions, secrets };
+        var json = new Option<bool>("--json")
+        {
+            Description = "Print it as JSON, with the file and line each value comes from and the earlier files that set it too",
+        };
+        var command = new Command("show", "Show the configuration the instance would start with now") { instance, sections, regions, secrets, json };
         CliApp.SetAction(command, env, async (parse, _) =>
         {
             var generated = Generator(globals, parse).Generate(parse.GetRequiredValue(instance));
-            await WarnAsync(env, generated);
             var doc = parse.GetValue(regions) ? generated.Regions : generated.OpenSim;
             var only = parse.GetValue(sections) is { Length: > 0 } wanted ? wanted.ToHashSet() : null;
+            if (parse.GetValue(json))
+            {
+                await env.Out.WriteLineAsync(JsonSerializer.Serialize(
+                    ShowJson(generated, doc, only, parse.GetValue(regions), parse.GetValue(secrets)), CliApp.Json));
+                return 0;
+            }
+            await WarnAsync(env, generated);
             var shown = new IniDocument();
             foreach (var section in doc.Sections.Where(s => only is null || only.Contains(s.Name)))
             {
@@ -128,6 +139,42 @@ internal static class ConfigCommands
             return 0;
         });
         return command;
+    }
+
+    internal sealed record ValueSource(string File, int Line, string Value);
+
+    internal sealed record ShownEntry(string Key, string Value, ValueSource? From, IReadOnlyList<ValueSource> Overridden);
+
+    internal sealed record ShownSection(string Name, IReadOnlyList<ShownEntry> Entries);
+
+    internal sealed record ShownConfig(string Instance, string File, IReadOnlyList<string> Warnings, IReadOnlyList<string> Layers,
+        IReadOnlyList<ShownSection> Sections);
+
+    /// <summary>
+    /// 'config show --json': each value with where it was set (file and line; "osctl" for what osctl sets itself) and,
+    /// for OpenSim.ini, the values earlier layers gave it and a later one replaced (as 'config explain' lists them).
+    /// </summary>
+    private static ShownConfig ShowJson(GeneratedConfig generated, IniDocument doc, HashSet<string>? only, bool regions, bool showSecrets)
+    {
+        string Show(string key, string value) => showSecrets ? value : SecretMask.Mask(key, value);
+        ValueSource Source(IniLayer? layer, IniEntry entry) => new(
+            layer?.Path == ConfigGenerator.OsctlLayer || entry.Origin?.File == ConfigGenerator.OsctlLayer
+                ? ConfigGenerator.OsctlLayer
+                : entry.Origin?.File ?? layer?.Path ?? "",
+            entry.Origin?.Line ?? 0, Show(entry.Key, entry.Value));
+
+        var sections = doc.Sections.Where(s => only is null || only.Contains(s.Name)).Select(section => new ShownSection(section.Name,
+            section.Entries.Select(entry =>
+            {
+                var all = regions
+                    ? []
+                    : generated.Layers.Select(l => (Layer: l, Entry: l.Document[section.Name]?.GetEntry(entry.Key)))
+                        .Where(x => x.Entry is not null).Select(x => Source(x.Layer, x.Entry!)).ToList();
+                var from = all.Count > 0 ? all[^1] : Source(null, entry);
+                return new ShownEntry(entry.Key, Show(entry.Key, entry.Value), from, all.Count > 1 ? all[..^1] : []);
+            }).ToList())).ToList();
+        return new ShownConfig(generated.Instance, regions ? "Regions.ini" : generated.MainFile, generated.Warnings,
+            [.. generated.Layers.Select(l => l.Path)], sections);
     }
 
     private static Command Explain(CliEnvironment env, GlobalOptions globals)
@@ -174,44 +221,65 @@ internal static class ConfigCommands
     {
         var instance = InstanceName();
         var secrets = ShowSecrets();
-        var command = new Command("diff", "Compare the configuration written at the last start with what would be generated now") { instance, secrets };
+        var json = new Option<bool>("--json") { Description = "Print the differences as JSON" };
+        var command = new Command("diff", "Compare the configuration written at the last start with what would be generated now") { instance, secrets, json };
         CliApp.SetAction(command, env, async (parse, _) =>
         {
             var paths = globals.Paths(parse);
             var name = parse.GetRequiredValue(instance);
             var generated = Generator(globals, parse).Generate(name);
             var file = Path.Combine(new InstanceStore(paths).GeneratedDir(name), ConfigGenerator.OpenSimFile);
+            if (parse.GetValue(json))
+            {
+                string Mask(string key, string? value) => value is null || parse.GetValue(secrets) ? value! : SecretMask.Mask(key, value);
+                var written = File.Exists(file);
+                var list = written ? Differences(IniParser.ParseFile(file), generated.OpenSim).ToList() : [];
+                await env.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    Instance = name,
+                    File = file,
+                    Written = written,
+                    Changes = list.Select(c => new { c.Section, c.Key, Before = Mask(c.Key, c.Before), After = Mask(c.Key, c.After) }),
+                }, CliApp.Json));
+                return written && list.Count == 0 ? 0 : CliApp.ExitFailure;
+            }
             if (!File.Exists(file))
             {
                 await env.Out.WriteLineAsync($"{file} has not been written yet ('osctl config generate {name}', or the first start, writes it).");
                 return CliApp.ExitFailure;
             }
 
-            var old = IniParser.ParseFile(file);
             string Show(string key, string value) => parse.GetValue(secrets) ? value : SecretMask.Mask(key, value);
             var changes = 0;
-            foreach (var section in old.Sections.Select(s => s.Name).Union(generated.OpenSim.Sections.Select(s => s.Name)))
+            foreach (var (section, key, a, b) in Differences(IniParser.ParseFile(file), generated.OpenSim))
             {
-                var before = old[section];
-                var after = generated.OpenSim[section];
-                foreach (var key in (before?.Keys ?? []).Union(after?.Keys ?? []))
-                {
-                    var a = before?[key];
-                    var b = after?[key];
-                    if (a == b)
-                        continue;
-                    changes++;
-                    if (a is not null)
-                        await env.Out.WriteLineAsync($"- [{section}] {key} = {Show(key, a)}");
-                    if (b is not null)
-                        await env.Out.WriteLineAsync($"+ [{section}] {key} = {Show(key, b)}");
-                }
+                changes++;
+                if (a is not null)
+                    await env.Out.WriteLineAsync($"- [{section}] {key} = {Show(key, a)}");
+                if (b is not null)
+                    await env.Out.WriteLineAsync($"+ [{section}] {key} = {Show(key, b)}");
             }
             if (changes == 0)
                 await env.Out.WriteLineAsync("No differences.");
             return changes == 0 ? 0 : CliApp.ExitFailure;
         });
         return command;
+    }
+
+    private static IEnumerable<(string Section, string Key, string? Before, string? After)> Differences(IniDocument old, IniDocument now)
+    {
+        foreach (var section in old.Sections.Select(s => s.Name).Union(now.Sections.Select(s => s.Name)))
+        {
+            var before = old[section];
+            var after = now[section];
+            foreach (var key in (before?.Keys ?? []).Union(after?.Keys ?? []))
+            {
+                var a = before?[key];
+                var b = after?[key];
+                if (a != b)
+                    yield return (section, key, a, b);
+            }
+        }
     }
 
     private static Command Generate(CliEnvironment env, GlobalOptions globals)

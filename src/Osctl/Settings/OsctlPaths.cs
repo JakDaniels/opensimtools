@@ -42,6 +42,9 @@ public sealed class OsctlPaths
 
     public string SecretsFile => Path.Combine(Etc, "secrets.ini");
 
+    /// <summary>The web interface's users and their password hashes ('osctl web set-password').</summary>
+    public string WebUsersFile => Path.Combine(Etc, "web-users.ini");
+
     public string ConfigSetsDir => Path.Combine(Etc, "configsets");
 
     public string GlobalOverridesDir => Path.Combine(Etc, "overrides");

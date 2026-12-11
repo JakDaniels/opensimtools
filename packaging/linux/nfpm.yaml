@@ -53,6 +53,9 @@ contents:
   - src: dist/stage/osctl-backup@.service
     dst: /usr/lib/systemd/system/osctl-backup@.service
     file_info: { mode: 0644 }
+  - src: packaging/linux/osctl-web.service
+    dst: /usr/lib/systemd/system/osctl-web.service
+    file_info: { mode: 0644 }
   - src: packaging/linux/osctl.tmpfiles
     dst: /usr/lib/tmpfiles.d/osctl.conf
     file_info: { mode: 0644 }

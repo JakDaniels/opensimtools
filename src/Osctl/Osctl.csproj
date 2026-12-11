@@ -8,6 +8,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- 'osctl web': ASP.NET Core, carried inside the self-contained single file. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
@@ -16,6 +21,8 @@
   <!-- The default files 'osctl init' writes (and the package installs). -->
   <ItemGroup>
     <EmbeddedResource Include="Defaults/*" LogicalName="Osctl.Defaults.%(Filename)%(Extension)" />
+    <!-- The web interface's page, served from the binary ('osctl web'). -->
+    <EmbeddedResource Include="Web/wwwroot/**/*" LogicalName="Osctl.Web.wwwroot.$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

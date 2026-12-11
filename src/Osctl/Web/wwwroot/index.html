@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- Copyright 2026 Simon Annetts/Jak Daniels -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>osctl</title>
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" href="data:,">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header id="top" hidden>
+    <a class="brand" href="#/">osctl</a>
+    <button id="menu" class="menu" aria-label="Menu" aria-expanded="false">☰</button>
+    <nav id="nav">
+      <a href="#/">Dashboard</a>
+      <a href="#/instances">Instances</a>
+      <a href="#/regions">Regions</a>
+      <a href="#/map">Map</a>
+      <a href="#/grids">Grids</a>
+      <a href="#/builds">Builds</a>
+      <a href="#/addons">Add-ons</a>
+      <a href="#/configsets">Config sets</a>
+      <a href="#/backups">Backups</a>
+      <a href="#/schedules">Schedules</a>
+      <a href="#/visitors">Visitors</a>
+      <a href="#/doctor">Doctor</a>
+    </nav>
+    <span class="who"><span id="user"></span> <button id="logout" class="link">Log out</button></span>
+  </header>
+  <main id="main"><p class="muted">Loading…</p></main>
+  <footer id="footer" class="muted"></footer>
+</body>
+</html>

@@ -79,6 +79,23 @@ public sealed record ScheduleSettings(int WarnMinutes = 10);
 /// <summary>The system account and group that run the instances.</summary>
 public sealed record AccountSettings(string User = "opensim", string Group = "opensim");
 
+/// <summary>
+/// [Web]: 'osctl web'. It listens on <see cref="Listen"/> (localhost by default: put a reverse proxy in front for
+/// other machines, or set an address); X-Forwarded-* headers are believed only from <see cref="TrustedProxies"/>
+/// (addresses or CIDR networks). <see cref="RequireHttps"/> marks the session cookie Secure (behind an HTTPS proxy).
+/// </summary>
+public sealed record WebSettings(
+    string Listen = "127.0.0.1",
+    int Port = 8180,
+    string TrustedProxies = "",
+    bool RequireHttps = false,
+    int SessionHours = 12)
+{
+    /// <summary>The proxies, one address or network each.</summary>
+    public IReadOnlyList<string> Proxies =>
+        TrustedProxies.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+}
+
 /// <summary>osctl's own settings: /etc/osctl/osctl.ini plus /etc/osctl/secrets.ini.</summary>
 public sealed record OsctlSettings(
     PortSettings Ports,
@@ -91,9 +108,10 @@ public sealed record OsctlSettings(
     SupervisorSettings Supervisor,
     RunSettings Run,
     BackupSettings Backups,
-    ScheduleSettings Schedule)
+    ScheduleSettings Schedule,
+    WebSettings Web)
 {
-    public static OsctlSettings Default { get; } = new(new(), new(), new(), new(), new(), new(), new(), new(), new(), new(), new());
+    public static OsctlSettings Default { get; } = new(new(), new(), new(), new(), new(), new(), new(), new(), new(), new(), new(), new());
 }
 
 /// <summary>The settings, plus what was odd about the files (unknown keys, missing files).</summary>
@@ -174,13 +192,25 @@ public static class SettingsLoader
             throw new SettingsException($"{paths.SettingsFile}: [Backups] Dir = {backupDir}: expected an absolute path");
         var schedule = new ScheduleSettings(s.Int("Schedule", "WarnMinutes", d.Schedule.WarnMinutes, 0, 24 * 60));
 
+        var web = new WebSettings(
+            s.String("Web", "Listen", "127.0.0.1"),
+            s.Int("Web", "Port", 8180, 1, 65535),
+            s.OptionalString("Web", "TrustedProxies") ?? "",
+            s.Bool("Web", "RequireHttps", false),
+            s.Int("Web", "SessionHours", 12, 1, 24 * 30));
+        foreach (var proxy in web.Proxies)
+        {
+            if (!System.Net.IPNetwork.TryParse(proxy.Contains('/') ? proxy : $"{proxy}/{(proxy.Contains(':') ? 128 : 32)}", out _))
+                throw new SettingsException($"{paths.SettingsFile}: [Web] TrustedProxies: '{proxy}' is not an address or network");
+        }
+
         if (settingsDoc.Get("Database", "AdminPassword") is not null || settingsDoc.Get("Database", "Password") is not null)
             warnings.Add($"{paths.SettingsFile}: database passwords belong in {paths.SecretsFile}; they are ignored here");
 
         s.WarnAboutUnknownKeys(paths.SettingsFile);
         secrets.WarnAboutUnknownKeys(paths.SecretsFile);
 
-        return new SettingsLoadResult(new OsctlSettings(ports, timeouts, restart, tmux, database, defaults, account, supervisor, run, backups, schedule), found, warnings);
+        return new SettingsLoadResult(new OsctlSettings(ports, timeouts, restart, tmux, database, defaults, account, supervisor, run, backups, schedule, web), found, warnings);
     }
 
     /// <summary>Reads typed values and remembers which keys were used, so typos can be reported.</summary>
@@ -209,6 +239,20 @@ public static class SettingsLoader
                 throw new SettingsException(
                     $"{entry.Origin}: [{section}] {key} = {entry.Value}: expected a whole number from {min} to {max}");
             return value;
+        }
+
+        public bool Bool(string section, string key, bool fallback)
+        {
+            used.Add((section, key));
+            var entry = doc[section]?.GetEntry(key);
+            if (entry is null || entry.Value.Length == 0)
+                return fallback;
+            return entry.Value.Trim().ToLowerInvariant() switch
+            {
+                "true" or "yes" or "1" => true,
+                "false" or "no" or "0" => false,
+                _ => throw new SettingsException($"{entry.Origin}: [{section}] {key} = {entry.Value}: expected true or false"),
+            };
         }
 
         public void WarnAboutUnknownKeys(string file)

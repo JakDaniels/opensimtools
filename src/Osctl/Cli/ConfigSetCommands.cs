@@ -55,11 +55,33 @@ internal static class ConfigSetCommands
     private static Command Show(CliEnvironment env, GlobalOptions globals)
     {
         var name = new Argument<string>("name") { Description = "The config set" };
-        var command = new Command("show", "Show where a config set's files come from") { name };
+        var json = new Option<bool>("--json") { Description = "Print the config set as JSON" };
+        var command = new Command("show", "Show where a config set's files come from") { name, json };
         CliApp.SetAction(command, env, async (parse, _) =>
         {
             var store = new ConfigSetStore(globals.Paths(parse));
             var set = store.Load(parse.GetRequiredValue(name));
+            if (parse.GetValue(json))
+            {
+                await env.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    set.Name,
+                    set.Description,
+                    set.Mode,
+                    set.Grid,
+                    File = store.DefinitionFile(set.Name),
+                    set.Load,
+                    Files = set.Files.Select(f => new
+                    {
+                        f.Path,
+                        f.Kind,
+                        f.Source,
+                        Fetched = f.Kind != FileSourceKind.Url || File.Exists(store.CacheFile(set.Name, f.Path)),
+                    }),
+                    Edits = set.Edits.Select(e => new { e.File, e.Section, e.Key, e.Value }),
+                }, CliApp.Json));
+                return 0;
+            }
             await env.Out.WriteLineAsync($"Config set: {set.Name} ({store.DefinitionFile(set.Name)})");
             await env.Out.WriteLineAsync($"            {set.Description}");
             await env.Out.WriteLineAsync($"Mode:       {set.Mode.ToString().ToLowerInvariant()}");

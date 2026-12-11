@@ -514,10 +514,14 @@ added without a redesign). Reached on the LAN or through a reverse proxy such as
 in `osctl.ini`). Instances never depend on it: stopping it changes nothing for them (osctl otherwise has no daemon,
 and that stays true for running instances).
 
-**Same code as the CLI.** Reads (dashboard, lists, status, config, logs) use osctl's stores and generators
-directly, returning the same shapes as the commands' `--json`. Changes run the CLI's own commands in-process
-(`CliApp.RunAsync` with a `CliEnvironment` whose output is captured), so the UI can do everything the CLI does
-and cannot drift from it. A web feature that needs something the CLI lacks gets it in the CLI first.
+**Same code as the CLI.** Reads run the matching command in-process with `--json` (`CliApp.RunAsync` with a
+`CliEnvironment` whose output is captured) and return its output unchanged, so the API has exactly the CLI's shapes
+and cannot drift from it; changes will run the CLI's commands the same way, so the UI can do everything the CLI
+does. A web feature that needs something the CLI lacks gets it in the CLI first (#13 added `--json` to `config
+show`, with each value's file and line and the earlier files that set it, to `config diff` and to `configset
+show`). Only the logs are read directly (the end of a large file, a search through all of it, live follow from a
+byte position), as `osctl logs` reads the same files. URL names are checked before they become arguments (no
+leading `-`, no `/`), so none can be taken for an option.
 
 **Jobs.** Every change is a job: it runs one command (or a wizard's sequence), its output is streamed to the
 browser live (server-sent events) and kept (`/var/lib/osctl/web/jobs/`, pruned after a while), so a long build,
@@ -530,11 +534,20 @@ OpenSim command), so a login is required from the first version: an admin passwo
 SameSite, Secure behind HTTPS), CSRF protection on every change, login throttle, security headers, and
 `TrustedProxies` as in SpatialAudioServer (a proxy's `X-Forwarded-*` is believed only from those addresses).
 Actions that need root (`units install`, `db init`, starting at boot) go through the existing polkit rule where it
-covers them; otherwise the UI shows the command to run as root.
+covers them; otherwise the UI shows the command to run as root. As built (#13): users in `/etc/osctl/web-users.ini` (`[User <name>]`, PBKDF2-SHA256
+`PasswordHash`, 0640 group opensim; `osctl web set-password [--user]`, `users`, `remove-user`), every user an admin
+for now; the session cookie holds a fingerprint of the password hash, so changing a password or removing a user ends
+their sessions; the cookie's keys are in `/var/lib/osctl/web/keys` (group-shared, so a run by hand and the service
+share them); every POST needs the `X-Osctl: 1` header (a page on another site cannot send it without CORS, which is
+never allowed) as well as the SameSite=Strict cookie; CSP `default-src 'self'` with no inline script; `[Web]
+TrustedProxies` empty by default (not even localhost is believed). Users (avatars) are not listed yet: there is no
+`osctl user list` (it needs Robust's database), so that page waits for one.
 
-**Frontend.** Static HTML/JS served by the service, no build step (as SpatialAudioServer's admin UI): a small
-library vendored as ES modules (Preact + htm, or plain web components), with its licence in NOTICE. Works in
-evergreen browsers; usable on a phone for the common actions (status, start/stop/restart, logs).
+**Frontend.** Static HTML/JS served by the service from the binary (embedded resources), no build step and, as
+built, no library either: plain ES modules with a small `h()` helper that makes DOM nodes, never HTML strings (so
+text from logs and configuration cannot become markup), as SpatialAudioServer's admin UI is plain JS. Hash
+routes; light and dark from the system setting. Works in evergreen browsers; usable on a phone for the common
+actions (status, start/stop/restart, logs).
 
 **Pages.**
 

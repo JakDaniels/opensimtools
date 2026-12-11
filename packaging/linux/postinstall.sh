@@ -40,6 +40,8 @@ if [ -d /run/systemd/system ]; then
   systemd-tmpfiles --create /usr/lib/tmpfiles.d/osctl.conf || true
   systemctl daemon-reload
   # Instances running before an upgrade carry on; they use the new osctl at their next start.
+  # The web interface, if it is in use, moves to the new osctl straight away.
+  systemctl try-restart osctl-web.service || true
 else
   install -d -o opensim -g opensim -m 2770 /run/osctl
 fi
@@ -56,6 +58,8 @@ osctl is installed. Next:
   osctl instance add Test1 --estate-owner "Test User"
   osctl region add Welcome --instance Test1 --location 1000,1000
   osctl start Test1 && osctl console Test1
+  sudo osctl web set-password && sudo systemctl enable --now osctl-web
+                                            the web interface, on http://localhost:8180/
 Settings: /etc/osctl/osctl.ini. Documentation: /usr/share/doc/osctl/
 
 MSG

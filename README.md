@@ -31,6 +31,7 @@ A grid of your own (Robust, with Hypergrid) is new; a stats page is still to com
 - [A grid of your own](#a-grid-of-your-own)
 - [Running instances](#running-instances)
 - [Visitors, backups and scheduled restarts](#visitors-backups-and-scheduled-restarts)
+- [The web interface](#the-web-interface)
 - [Where things are](#where-things-are)
 - [Upgrading and removing](#upgrading-and-removing)
 - [Command reference](#command-reference)
@@ -402,6 +403,10 @@ what you need. An unknown setting is reported by `osctl doctor`, so typos show u
 | | `KeepDaily`, `KeepWeekly` | 7, 4 | Pruning keeps the newest backup of each of the last this many days and weeks. |
 | | `SaveTimeoutMinutes` | 60 | How long saving one OAR or IAR may take. |
 | `[Schedule]` | `WarnMinutes` | 10 | How long before a scheduled restart people in the regions are warned. |
+| `[Web]` | `Listen`, `Port` | 127.0.0.1, 8180 | Where the [web interface](#the-web-interface) listens. |
+| | `TrustedProxies` | (none) | Reverse proxies (addresses or networks, comma separated) whose `X-Forwarded-For`/`-Proto` are believed. |
+| | `RequireHttps` | false | Mark the session cookie Secure: set it when the interface is reached over HTTPS. |
+| | `SessionHours` | 12 | How long a login lasts without being used. |
 
 **Reinstall the unit after some changes:** the systemd unit holds the `[Restart]` and `[Timeouts]` values, so after
 changing them run `sudo osctl units install`.
@@ -729,12 +734,70 @@ timers.
 - **`direct`:** there are no timers. `osctl schedule` prints crontab lines instead (`osctl schedule list --cron`
   prints them again).
 
+## The web interface
+
+`osctl web` serves a web interface for the machine's admins. For now it shows things; changing them comes next.
+
+- **Dashboard:** the instances and their state, builds, and what `osctl doctor` finds.
+- **Lists and details:** instances, regions, grids, builds and their releases, the add-on catalog, config sets,
+  backups, schedules and visitors.
+- **Per instance:**
+  - **Configuration:** the configuration it would start with, each value with the file and line it comes from, the
+    earlier files it replaced, and what changed since the last start;
+  - **Logs:** OpenSim.log, the console transcript and the runner log, with search through the whole file and live
+    follow.
+- **Map:** the regions of each grid placed by location and size; overlapping regions are marked.
+
+Every page reads through osctl's own commands (with `--json`), so it shows exactly what the CLI shows. Instances
+do not depend on the web interface: stopping it changes nothing for them.
+
+**Setting it up:**
+
+```
+sudo osctl web set-password                # the user 'admin'; --user NAME for more admins
+sudo systemctl enable --now osctl-web
+```
+
+It listens on `http://localhost:8180/` only.
+
+- **Other admins:** `sudo osctl web set-password --user sam` adds one, `osctl web users` lists them and
+  `sudo osctl web remove-user sam` removes one. Every user is an admin for now. Changing a password, or removing a
+  user, ends their sessions.
+- **Passwords:** they are kept as hashes in `/etc/osctl/web-users.ini`. After 5 wrong passwords from one address
+  within a minute, that address has to wait.
+- **On the LAN:** set `Listen` in `[Web]` to the machine's address (or `0.0.0.0`), then
+  `sudo systemctl restart osctl-web`. Plain HTTP sends the password unencrypted, so do this only on a network you trust.
+- **Behind a reverse proxy** (HTTPS, from elsewhere): keep it on localhost, or listen on an address the proxy can
+  reach, and tell osctl about the proxy so the login throttle sees real addresses. With Caddy on another machine
+  (`192.168.21.1`):
+
+  ```ini
+  ; /etc/osctl/osctl.ini
+  [Web]
+      Listen = 0.0.0.0
+      TrustedProxies = 192.168.21.1
+      RequireHttps = true
+  ```
+
+  ```
+  # Caddyfile
+  osctl.example.org {
+      reverse_proxy 192.168.21.11:8180
+  }
+  ```
+
+  With Caddy on the same machine, keep `Listen = 127.0.0.1` and use `TrustedProxies = 127.0.0.1`.
+
+**Running it by hand** (for a look, without the service): `osctl web --port 8181` runs it in the terminal as you,
+until Ctrl-c.
+
 ## Where things are
 
 | Path | What |
 |---|---|
 | `/etc/osctl/osctl.ini` | osctl's settings (see above). |
 | `/etc/osctl/secrets.ini` | Database passwords (written by `sudo osctl db init`). |
+| `/etc/osctl/web-users.ini` | The web interface's users and their password hashes (`osctl web set-password`). |
 | `/etc/osctl/configsets/` | Config sets. |
 | `/etc/osctl/overrides/` | Global overrides for every instance. |
 | `/etc/osctl/region-defaults.ini` | Settings every region starts with. |
@@ -774,6 +837,8 @@ options, and name a command for only that branch: `osctl help --tree --options r
 | `osctl build add\|set\|list\|show\|update\|rollback\|remove` | Named OpenSim builds (`--dotnet 8\|10` on `add` and `set`). |
 | `osctl build addon add\|remove` | A build's addon modules (`add <build> <name>` takes a catalog add-on by name). |
 | `osctl addon list\|show\|add\|remove` | The add-on catalog: shipped with osctl, and your own in `/etc/osctl/addons.ini`. |
+| `osctl web` | Run the [web interface](#the-web-interface) (`osctl-web.service` runs this). |
+| `osctl web set-password\|users\|remove-user` | The web interface's users. |
 | `osctl configset list\|show\|fetch` | Config sets. |
 | `osctl instance add\|list\|show\|set-build\|delete` | Instances. `set-build <instance> <build> [--restart]` changes the build an instance runs. |
 | `osctl region add\|list\|remove\|rename\|move\|set\|get` | Regions. `rename` and `move` keep the region's UUID, so its contents stay; `move --size 512` changes a region's size (take an OAR first when making it smaller). |

@@ -82,6 +82,30 @@ public static partial class IniFileEditor
         return removed;
     }
 
+    /// <summary>Removes a section: its header and every line up to the next header. Returns whether there was one.</summary>
+    public static bool RemoveSection(string path, string section)
+    {
+        if (!File.Exists(path))
+            return false;
+        var lines = File.ReadAllLines(path).ToList();
+        var kept = new List<string>(lines.Count);
+        var inSection = false;
+        var removed = false;
+        foreach (var line in lines)
+        {
+            if (SectionHeader().Match(line) is { Success: true } header)
+            {
+                inSection = header.Groups[1].Value.TrimEnd() == section;
+                removed |= inSection;
+            }
+            if (!inSection)
+                kept.Add(line);
+        }
+        if (removed)
+            Save(path, kept);
+        return removed;
+    }
+
     private static void Save(string path, List<string> lines)
     {
         // Keep the file's mode (secrets.ini is 0640): write over it rather than replacing it.
