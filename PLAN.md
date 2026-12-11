@@ -305,6 +305,10 @@ A build is defined in `/etc/osctl/builds/<name>.ini` (`osctl build add`, `osctl 
 `Repository`, `Ref` and `Patches` (a directory in the addon, such as os-webrtc-sas's `core-patches`). The commands
 are settable for forks that build differently (and so the tests can use a fake build).
 
+An add-on in the catalog ("Web UI, add-on catalog and stats") is added by name: `osctl build addon add <build>
+<name>` copies its repository, ref and patches into the build's definition (`--repo`/`--ref`/`--patches` override
+them), so a later change to the catalog does not change existing builds.
+
 `osctl build update [<b>…] [--force] [--verbose]`, holding a lock on the build (`.lock`, flock):
 
 1. Clone or fetch the source into `builds/<b>/src` and each addon into `builds/<b>/addons/<a>` (`--prune --tags
@@ -570,7 +574,8 @@ live console log cover most uses until then.
 
 **Order of work** (one issue each):
 
-1. The add-on catalog in the CLI (#12).
+1. The add-on catalog in the CLI (#12): `src/Osctl/Builds/AddonCatalog.cs`, `Cli/AddonCommands.cs`,
+   `Defaults/addons.ini`.
 2. `osctl web` read-only: service, login, dashboard, lists, logs, config explorer, grid map (#13).
 3. Actions as jobs: every command from the UI, with live output (#14).
 4. Wizards (#15).

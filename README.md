@@ -454,9 +454,32 @@ directory of your own:
 
 ```
 osctl build add sas-dev --repo git://opensimulator.org/git/opensim --ref master
-osctl build addon add sas-dev os-webrtc-sas --repo https://github.com/JakDaniels/os-webrtc-sas.git --patches core-patches
+osctl build addon add sas-dev os-webrtc-sas
 osctl build update sas-dev
 osctl instance add Voice --build sas-dev --estate-owner "Test User"
+```
+
+`os-webrtc-sas` needs no `--repo` because it is in osctl's **add-on catalog**, which gives its repository, branch and
+patches (`--ref` and `--patches` still override them). For an add-on that is not in the catalog, give `--repo URL`
+(and `--ref`, `--patches`) as before.
+
+The catalog ships with osctl and lists `os-webrtc-sas` (SpatialAudioServer voice), `OpenSimBirds` and
+`OpenSimTide`:
+
+```
+osctl addon list
+osctl addon show OpenSimTide        # repository, and what it needs in the configuration
+```
+
+`show` says where an add-on's settings go (OpenSim.ini sections through an override file, or a section per region in
+a file in the instance's `regions/`), which settings it needs before it does anything, and its example file in
+the repository. Add your own add-ons with `osctl addon add` (they go in `/etc/osctl/addons.ini`; an entry with
+the name of a shipped one replaces it). An add-on is code that runs inside OpenSim, so `add` asks for `--yes`:
+
+```
+osctl addon add MyModule --repo https://github.com/me/MyModule.git --ref main --scope region \
+    --required 'Region|MyEnabled' --description "What it does" --yes
+osctl addon remove MyModule         # your entries only; builds that have it keep it
 ```
 
 The patches are applied with `git apply`, the addon's first, then the build's own (`--patches DIR` on `build add`).
@@ -728,7 +751,8 @@ options, and name a command for only that branch: `osctl help --tree --options r
 | `osctl doctor` | Checks the machine. |
 | `osctl init` | Creates the directories and default files (the package does this). |
 | `osctl build add\|list\|show\|update\|rollback\|remove` | Named OpenSim builds. |
-| `osctl build addon add\|remove` | A build's addon modules. |
+| `osctl build addon add\|remove` | A build's addon modules (`add <build> <name>` takes a catalog add-on by name). |
+| `osctl addon list\|show\|add\|remove` | The add-on catalog: shipped with osctl, and your own in `/etc/osctl/addons.ini`. |
 | `osctl configset list\|show\|fetch` | Config sets. |
 | `osctl instance add\|list\|show\|set-build\|delete` | Instances. `set-build <instance> <build> [--restart]` changes the build an instance runs. |
 | `osctl region add\|list\|remove\|rename\|move\|set\|get` | Regions. `rename` and `move` keep the region's UUID, so its contents stay; `move --size 512` changes a region's size (take an OAR first when making it smaller). |
