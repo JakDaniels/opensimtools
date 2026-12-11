@@ -125,6 +125,26 @@ public class BuildCommandTests
     }
 
     [Fact]
+    public async Task DotnetIsSetOnAddAndChangedWithSet()
+    {
+        using var f = new BuildFixture();
+        Assert.Equal(0, (await Osctl(f, "build", "add", "test", "--repo", f.Upstream, "--dotnet", "10")).Exit);
+        Assert.Equal(10, f.Store.Load("test").Dotnet);
+        Assert.Contains(".NET:       10", (await Osctl(f, "build", "show", "test")).Out);
+
+        var bad = await Osctl(f, "build", "set", "test", "--dotnet", "ten");
+        Assert.Equal(2, bad.Exit);
+        Assert.Contains("expected a .NET major version", bad.Err);
+        Assert.Contains("Nothing to change", (await Osctl(f, "build", "set", "test")).Err);
+
+        Assert.Equal(0, (await Osctl(f, "build", "set", "test", "--dotnet", "default", "--keep", "5")).Exit);
+        var d = f.Store.Load("test");
+        Assert.Null(d.Dotnet);
+        Assert.Equal(5, d.KeepReleases);
+        Assert.Contains("OpenSim's default", (await Osctl(f, "build", "show", "test")).Out);
+    }
+
+    [Fact]
     public async Task ErrorsAreOneLine()
     {
         using var f = new BuildFixture();

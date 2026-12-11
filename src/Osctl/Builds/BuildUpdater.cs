@@ -76,8 +76,9 @@ public sealed class BuildUpdater(
         }
 
         var patches = CollectPatches(def, addonDirs);
+        var prebuild = await PrebuildAsync(def, src, commit, ct);
         var fingerprint = ReleaseManifest.ComputeFingerprint(commit, addonRevisions,
-            patches.Select(p => p.Applied), def.Prebuild, def.Compile);
+            patches.Select(p => p.Applied), prebuild, def.Compile);
 
         var current = store.Current(def.Name);
         if (!force && current is not null && store.Manifest(def.Name, current)?.Fingerprint == fingerprint)
@@ -90,7 +91,7 @@ public sealed class BuildUpdater(
         {
             await progress.WriteLineAsync(
                 $"would build a new release: check out {Short(commit)}, copy {def.Addons.Count} addon(s), apply {patches.Count} patch(es), " +
-                $"run '{def.Prebuild}' and '{def.Compile}', then make it current");
+                $"run '{prebuild}' and '{def.Compile}', then make it current");
             return new BuildUpdateResult(BuildUpdateOutcome.DryRun, null, []);
         }
 
@@ -114,7 +115,7 @@ public sealed class BuildUpdater(
             }
 
             await Step($"Running prebuild (log: {logFile})");
-            await RunLoggedAsync(def.Prebuild, src, log, tail, ct);
+            await RunLoggedAsync(prebuild, src, log, tail, ct);
             await Step("Compiling");
             await RunLoggedAsync(def.Compile, src, log, tail, ct);
 
@@ -123,13 +124,21 @@ public sealed class BuildUpdater(
             if (missing.Count > 0)
                 throw new OsctlException($"The build finished but bin/ lacks {string.Join(", ", missing)}");
 
+            var framework = Dotnet.Read(bin);
+            if (framework is not null)
+                await progress.WriteLineAsync($"    built for {framework.Tfm} ({framework.Name} {framework.Version})");
+            if (def.Dotnet is { } wanted && framework is { Major: > 0 } && framework.Major != wanted)
+                await progress.WriteLineAsync(
+                    $"osctl: warning: build '{def.Name}' asks for .NET {wanted} (Dotnet = {wanted}) but was built for {framework.Tfm}; " +
+                    $"check its Prebuild ('{prebuild}')");
+
             await Step($"Creating release {release}");
             var final = store.ReleaseDir(def.Name, release);
             var partial = final + BuildStore.PartialSuffix;
             FileTree.Delete(partial);
             FileTree.Copy(bin, Path.Combine(partial, "bin"));
             var manifest = new ReleaseManifest(release, def.Name, time.GetUtcNow(), def.Repository, def.Ref, commit, subject,
-                addonRevisions, patches.Select(p => p.Applied).ToList(), def.Prebuild, def.Compile, OsctlVersion());
+                addonRevisions, patches.Select(p => p.Applied).ToList(), prebuild, def.Compile, OsctlVersion(), framework);
             Ini.IniWriter.WriteFile(Path.Combine(partial, ReleaseManifest.FileName), manifest.ToIni());
             Directory.Move(partial, final);
         }
@@ -152,6 +161,22 @@ public sealed class BuildUpdater(
         foreach (var old in pruned)
             await progress.WriteLineAsync($"    removed old release {old}");
         return new BuildUpdateResult(BuildUpdateOutcome.Built, release, pruned);
+    }
+
+    /// <summary>
+    /// The prebuild command: the build's own if it was changed from the default; otherwise, for a build that asks
+    /// for a .NET other than OpenSim's default, that version's script (runprebuildnet10.sh) if the commit has one,
+    /// else OpenSim's default script (once upstream builds for that .NET by default, it has no separate script).
+    /// </summary>
+    private async Task<string> PrebuildAsync(BuildDefinition def, string src, string commit, CancellationToken ct)
+    {
+        if (def.Prebuild != BuildDefinition.DefaultPrebuild || def.Dotnet is null or Dotnet.DefaultMajor)
+            return def.Prebuild;
+        var script = Dotnet.PrebuildScript(def.Dotnet.Value);
+        if (await git.HasFileAsync(src, commit, script, ct))
+            return $"sh {script}";
+        await progress.WriteLineAsync($"    no {script} at {Short(commit)}: using '{def.Prebuild}' (it may build for another .NET)");
+        return def.Prebuild;
     }
 
     /// <summary>The releases of a build that running instances started from (their run state says which).</summary>

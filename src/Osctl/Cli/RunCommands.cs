@@ -5,6 +5,7 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.Text.Json;
 using Osctl.Ini;
+using Osctl.Builds;
 using Osctl.Instances;
 using Osctl.Running;
 using Osctl.Settings;
@@ -168,6 +169,8 @@ internal static class RunCommands
             await env.Out.WriteAsync($"{verb[..1].ToUpperInvariant()}{verb[1..]}ing {name} … ".Replace("Stoping", "Stopping"));
             try
             {
+                if (verb is "start" or "restart")
+                    await RuntimeCheckAsync(env, globals, parse, name, ct);
                 await (verb switch
                 {
                     "start" => supervisor.StartAsync(name, ct),
@@ -247,6 +250,20 @@ internal static class RunCommands
         }
         foreach (var warning in generated.Warnings)
             await env.Error.WriteLineAsync($"osctl: warning: {warning}");
+    }
+
+    /// <summary>
+    /// Refuses before starting when the instance's release needs a .NET runtime this machine does not have: under
+    /// systemd the runner would only fail in its log.
+    /// </summary>
+    private static async Task RuntimeCheckAsync(CliEnvironment env, GlobalOptions globals, ParseResult parse, string name, CancellationToken ct)
+    {
+        var instance = new InstanceStore(globals.Paths(parse)).Load(name);
+        var builds = new BuildStore(globals.Paths(parse));
+        if (builds.Current(instance.Build) is not { } release)
+            return;
+        await Dotnet.CheckRuntimeAsync(env.Runner, Path.Combine(builds.ReleaseDir(instance.Build, release), "bin"), instance.Build, ct,
+            instance.IsRobust ? "Robust" : "OpenSim");
     }
 
     private static Command Boot(CliEnvironment env, GlobalOptions globals, bool enable)

@@ -36,6 +36,8 @@ recommends:
   - sqlite3
 suggests:
   - mariadb-server
+  # For builds made for .NET 10 (osctl build add --dotnet 10).
+  - dotnet-sdk-10.0
 
 contents:
   # The program: a self-contained single-file .NET publish (runtime included).

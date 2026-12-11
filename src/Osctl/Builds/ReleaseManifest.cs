@@ -28,7 +28,8 @@ public sealed record ReleaseManifest(
     IReadOnlyList<AppliedPatch> Patches,
     string Prebuild,
     string Compile,
-    string OsctlVersion)
+    string OsctlVersion,
+    DotnetFramework? Framework = null)
 {
     public const string FileName = "release.ini";
 
@@ -59,6 +60,11 @@ public sealed record ReleaseManifest(
         doc.Set(r, "Prebuild", Prebuild);
         doc.Set(r, "Compile", Compile);
         doc.Set(r, "OsctlVersion", OsctlVersion);
+        if (Framework is not null)
+        {
+            doc.Set(r, "Tfm", Framework.Tfm);
+            doc.Set(r, "Runtime", $"{Framework.Name} {Framework.Version}");
+        }
         foreach (var addon in Addons)
         {
             var section = $"Addon {addon.Name}";
@@ -103,6 +109,15 @@ public sealed record ReleaseManifest(
             patches,
             Get(r, "Prebuild"),
             Get(r, "Compile"),
-            Get(r, "OsctlVersion"));
+            Get(r, "OsctlVersion"),
+            ReadFramework(r));
+    }
+
+    /// <summary>Tfm and Runtime ("Microsoft.NETCore.App 10.0.0"); null for releases made before osctl recorded them.</summary>
+    private static DotnetFramework? ReadFramework(IniSection r)
+    {
+        if (r["Runtime"] is not { Length: > 0 } runtime || runtime.Split(' ') is not [var name, var version])
+            return null;
+        return new DotnetFramework(r["Tfm"] ?? "", name, version);
     }
 }

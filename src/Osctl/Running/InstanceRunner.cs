@@ -69,6 +69,7 @@ public sealed partial class InstanceRunner(
             ?? throw new OsctlException($"Build '{instance.Build}' has no release; run 'osctl build update {instance.Build}'");
         // Run from the release itself, not current/: a later build update switches current without moving us.
         var bin = Path.Combine(builds.ReleaseDir(instance.Build, release), "bin");
+        await Dotnet.CheckRuntimeAsync(runner, bin, instance.Build, ct, instance.IsRobust ? "Robust" : "OpenSim");
         var command = Command(generated, instances.GeneratedDir(name));
 
         if (!instance.IsRobust)

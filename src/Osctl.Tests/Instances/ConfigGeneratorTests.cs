@@ -117,6 +117,21 @@ public class ConfigGeneratorTests
     }
 
     [Fact]
+    public async Task StartRefusesWhenTheReleaseNeedsAMissingDotnetRuntime()
+    {
+        using var f = await WithInstance();
+        File.WriteAllText(Path.Combine(f.Bin, "OpenSim.runtimeconfig.json"),
+            """{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}""");
+        f.Runner.Answer("dotnet --list-runtimes", "Microsoft.NETCore.App 8.0.34 [/x]\n");
+
+        var (exit, _, err) = await f.Osctl("--dry-run", "start", "Test1");
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("needs the .NET 10 runtime (net10.0)", err);
+        Assert.Contains("sudo apt install dotnet-runtime-10.0", err);
+    }
+
+    [Fact]
     public async Task RegionsGetDefaultsThenModuleFilesThenTheirOwnSettings()
     {
         using var f = await WithInstance();

@@ -25,13 +25,14 @@ internal sealed class BuildFixture : IDisposable
         Addon = Path.Combine(dir.Path, "addon");
 
         dir.Write("upstream/version.txt", "1\n");
-        dir.Write("upstream/runprebuild.sh", "echo prebuild ran > prebuild.txt\n");
+        dir.Write("upstream/runprebuild.sh", "echo prebuild ran > prebuild.txt\necho 8 > dotnet.txt\n");
         dir.Write("upstream/fakebuild.sh", """
             set -e
             echo compiling
             mkdir -p bin
             echo built > bin/OpenSim.dll
-            echo '{}' > bin/OpenSim.runtimeconfig.json
+            v=$(cat dotnet.txt 2>/dev/null || echo 8)
+            printf '{"runtimeOptions":{"tfm":"net%s.0","framework":{"name":"Microsoft.NETCore.App","version":"%s.0.0"}}}' $v $v > bin/OpenSim.runtimeconfig.json
             echo built > bin/Robust.dll
             printf '#!/bin/sh\n' > bin/OpenSim
             chmod 755 bin/OpenSim
@@ -87,6 +88,14 @@ internal sealed class BuildFixture : IDisposable
     {
         File.WriteAllText(Path.Combine(Upstream, "other.txt"), text + "\n");
         GitIn(Upstream, "add -A", "commit -q -m other");
+    }
+
+    /// <summary>Commits a runprebuildnet10.sh (as OpenSim master has since 2026-12-07); returns the new commit.</summary>
+    public string CommitNet10Script()
+    {
+        File.WriteAllText(Path.Combine(Upstream, "runprebuildnet10.sh"), "echo prebuild ran > prebuild.txt\necho 10 > dotnet.txt\n");
+        GitIn(Upstream, "add -A", "commit -q -m net10");
+        return Head(Upstream);
     }
 
     public void TagUpstream(string tag) => GitIn(Upstream, $"tag {tag}");

@@ -39,9 +39,9 @@ A grid of your own (Robust, with Hypergrid) is new; a stats page is still to com
 
 - **Operating system:** Ubuntu 24.04 or later, or Debian 13 or later, on x64 (amd64) or arm64.
 - **Installed with the package:** tmux 3.3 or later and git.
-- **For OpenSim itself:** the .NET 8 SDK, which OpenSim needs to build and to run, and libgdiplus (map tiles and
-  textures). The package recommends both, but not every distribution release has .NET 8 in its own archive; see
-  [The .NET 8 SDK](#the-net-8-sdk).
+- **For OpenSim itself:** the .NET SDK OpenSim builds with (.NET 8 today; .NET 10 for builds you choose to make
+  for it), and libgdiplus (map tiles and textures). The package recommends the .NET 8 SDK and libgdiplus, but not
+  every distribution release has .NET 8 in its own archive; see [The .NET SDK](#the-net-sdk).
 - **A database:** MariaDB (or MySQL) for real instances. SQLite needs nothing extra, except `sqlite3` for
   backups (the package recommends it).
 - **osctl itself:** nothing more. osctl carries its own .NET runtime.
@@ -126,14 +126,16 @@ Members of the group can run every osctl command without sudo, except:
 osctl doctor
 ```
 
-This checks git, tmux, the .NET SDK, the .NET 8 runtime, libgdiplus, the MariaDB client, systemd, your group
+This checks git, tmux, the .NET SDK and runtimes your builds need, libgdiplus, the MariaDB client, systemd, your group
 membership, osctl's settings and, once it is set up, the database connection. Each problem comes with what to do
 about it. Failures are things osctl cannot work without; warnings are things only some setups need.
 
-### The .NET 8 SDK
+### The .NET SDK
 
-OpenSim targets .NET 8. Both the SDK (to build OpenSim) and its runtime (to run it) are needed; a newer .NET alone
-does not do.
+OpenSim master targets .NET 8 by default. Both the SDK (to build OpenSim) and its runtime (to run it) are needed; a
+newer .NET alone does not do. Builds made for .NET 10 (`--dotnet 10`, see
+[.NET 8 or .NET 10](#net-8-or-net-10)) need `dotnet-sdk-10.0` instead; the .NET 10 SDK builds for .NET 8 as
+well, but each build still needs its own runtime to run. `osctl doctor` checks what your builds need.
 
 - **Ubuntu 24.04:** `sudo apt install dotnet-sdk-8.0`.
 - **Ubuntu releases without it in their archive** (such as 26.04): add the .NET backports PPA, then install the SDK:
@@ -497,7 +499,25 @@ Builds and releases:
   not start on databases a newer one has used, and add-on modules the configuration names must be in the new build:
   take a backup first.
 - The last 3 releases are kept (`--keep N` on `build add`). `osctl build rollback sas-dev` goes back one.
-- `osctl build show sas-dev` lists the releases.
+- `osctl build show sas-dev` lists the releases and the .NET each was built for.
+
+### .NET 8 or .NET 10
+
+OpenSim master builds for .NET 8 by default and has a `runprebuildnet10.sh` for .NET 10. A build chooses with
+`--dotnet`; add-on modules are built for the same .NET as OpenSim:
+
+```
+osctl build add n10 --repo git://opensimulator.org/git/opensim --ref master --dotnet 10
+osctl build set sas-dev --dotnet 10        # an existing build; 'default' goes back to OpenSim's own
+osctl build update sas-dev
+```
+
+- `--dotnet 10` uses `runprebuildnet10.sh` while the commit has one, and OpenSim's usual `runprebuild.sh` once it
+  does not (when upstream makes .NET 10 its default). A `Prebuild =` you set yourself in the build's file wins.
+- Each release records the .NET it was built for; `build update` warns if it is not the one asked for.
+- `osctl start` refuses an instance whose release needs a .NET runtime the machine does not have, and says which
+  package to install.
+- osctl itself carries its own .NET 10 runtime and needs neither.
 
 ## A grid of your own
 
@@ -751,7 +771,7 @@ options, and name a command for only that branch: `osctl help --tree --options r
 |---|---|
 | `osctl doctor` | Checks the machine. |
 | `osctl init` | Creates the directories and default files (the package does this). |
-| `osctl build add\|list\|show\|update\|rollback\|remove` | Named OpenSim builds. |
+| `osctl build add\|set\|list\|show\|update\|rollback\|remove` | Named OpenSim builds (`--dotnet 8\|10` on `add` and `set`). |
 | `osctl build addon add\|remove` | A build's addon modules (`add <build> <name>` takes a catalog add-on by name). |
 | `osctl addon list\|show\|add\|remove` | The add-on catalog: shipped with osctl, and your own in `/etc/osctl/addons.ini`. |
 | `osctl configset list\|show\|fetch` | Config sets. |

@@ -305,6 +305,20 @@ A build is defined in `/etc/osctl/builds/<name>.ini` (`osctl build add`, `osctl 
 `Repository`, `Ref` and `Patches` (a directory in the addon, such as os-webrtc-sas's `core-patches`). The commands
 are settable for forks that build differently (and so the tests can use a fake build).
 
+**.NET 8 or .NET 10** (issue #20). OpenSim master builds for .NET 8 by default (`runprebuild.sh`, `/targetframework
+net8_0`); since 2026-12-07 it also has `runprebuildnet10.sh` (`net10_0`, and it copies `System.Drawing.Common.dll.linux`).
+Prebuild's `/targetframework` overrides every project, add-ons included, so a build has one .NET. `[Build] Dotnet`
+(`--dotnet` on `build add`, `build set`) chooses it: when `Prebuild` is left at the default and `Dotnet` is not 8,
+`build update` runs `sh runprebuildnet<N>.sh` if the commit has it, else the default script (once upstream makes .NET
+10 its default there is no separate script); a hand-set `Prebuild` wins. The prebuild actually run is part of the
+fingerprint, so changing `Dotnet` builds a new release. The release records what it was built for, read from
+`bin/OpenSim.runtimeconfig.json` (`Tfm`, `Runtime` in `release.ini`), and `build update` warns when that differs from
+`Dotnet`. `start`/`restart` and the runner refuse when the release's runtime is not installed (`dotnet
+--list-runtimes`; OpenSim rolls forward only within its major), and `doctor` checks the SDK for the newest .NET the
+builds need and a runtime per .NET they need (current release, else `Dotnet`, else 8). osctl itself is a
+self-contained .NET 10 program and needs neither. Tried for real: master + the three catalog add-ons built for both,
+and a standalone on the .NET 10 build reached LOGINS ENABLED on runtime 10.0.15.
+
 An add-on in the catalog ("Web UI, add-on catalog and stats") is added by name: `osctl build addon add <build>
 <name>` copies its repository, ref and patches into the build's definition (`--repo`/`--ref`/`--patches` override
 them), so a later change to the catalog does not change existing builds.
