@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.4.6 (2026-12-11)
+
 - osctl: a line OpenSim's ini parser would refuse in OpenSim's own config files (such as the `: experimental` typo in
   current OpenSim master's `OpenSim.ini.example`) is skipped with a warning instead of stopping the instance.
 
