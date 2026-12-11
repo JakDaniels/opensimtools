@@ -45,6 +45,7 @@ public sealed record IniLoadOptions(
 /// One difference: OpenSim takes wildcard matches in file system order; osctl sorts them, so the result does
 /// not depend on the file system. Wildcards match the base directory's files only, not overlaid ones.
 /// http(s) includes are not supported (OpenSim reads them as XML).
+/// A line Nini would refuse for having no <c>=</c> is skipped, with a warning (see <see cref="IniParser"/>).
 /// </summary>
 public static class IniLoader
 {
@@ -75,7 +76,9 @@ public static class IniLoader
             if (!File.Exists(actual))
                 throw new FileNotFoundException($"Configuration file not found: {actual}", actual);
 
-            var doc = IniParser.ParseFile(actual);
+            // OpenSim never reads these files itself (osctl writes the merged result), so a line Nini would refuse is
+            // skipped with a warning instead of stopping every instance of the build (OpenSim master once shipped one).
+            var doc = IniParser.ParseFile(actual, warnings);
             options.Edit?.Invoke(relative, doc);
             result.Merge(doc);
             read.Add(sources[i]);
