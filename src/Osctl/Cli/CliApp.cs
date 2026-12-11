@@ -139,6 +139,7 @@ public static class CliApp
         root.Add(InitCommand(env, globals));
         root.Add(DoctorCommand(env, globals));
         root.Add(BuildCommands.Create(env, globals));
+        root.Add(AddonCommands.Create(env, globals));
         root.Add(ConfigSetCommands.Create(env, globals));
         root.Add(InstanceCommands.Create(env, globals));
         root.Add(InstanceCommands.Regions(env, globals));

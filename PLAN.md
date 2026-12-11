@@ -3,7 +3,7 @@
 osctl ("MIOS 2.0") manages several OpenSimulator instances on one Ubuntu machine. It builds OpenSim from git,
 creates instances and regions, generates each instance's configuration from layered `.ini` files, runs the
 instances under systemd with a tmux console each, and handles databases, backups and scheduled restarts. Later
-phases add Robust (grid services) and a stats web page.
+phases add Robust (grid services) and a web UI with stats.
 
 It replaces MIOS (PHP, `docs/reference/MIOS` in the SpatialAudioServer tree), keeping what worked and removing
 what aged badly. It is written in C# on .NET 10.
@@ -18,7 +18,7 @@ what aged badly. It is written in C# on .NET 10.
 | Builds | Named builds (repo + branch/tag, optional addon modules and patches). Each instance chooses a build. |
 | Install layout | A .deb package: `/usr/bin/osctl`, config in `/etc/osctl`, data in `/var/lib/osctl`, run as the system user `opensim`. systemd system units. |
 | First start | Unattended. osctl writes `[Estates] DefaultEstateName/DefaultEstateOwner*` so OpenSim asks nothing. On a standalone OpenSim creates the owner's account: `instance add` generates its password, shows it once and keeps it in the instance's `secrets.ini` (`--estate-owner-password` sets your own). A manual foreground start stays available. |
-| Scope | Simulators, then Robust grid services, backups (OAR/IAR, DB dumps), scheduled restarts. Stats and a web UI come last. Importing old MIOS installs is **not** in scope. |
+| Scope | Simulators, then Robust grid services, backups (OAR/IAR, DB dumps), scheduled restarts. A web UI (with stats) comes last. Importing old MIOS installs is **not** in scope. |
 | Console | OpenSim's local console in tmux; **no REST console** (OpenSim's `console = rest` replaces the local console, so the tmux pane could no longer take input). The tmux socket is open to the `opensim` group. `osctl cmd` types into the pane and reads the output back from it. |
 | osctl's own config | ini files, in the same dialect as OpenSim's, so one parser serves both. |
 | Region defaults | MIOS's `Regions.ini.example` values become the shipped `region-defaults.ini`. |
@@ -305,6 +305,10 @@ A build is defined in `/etc/osctl/builds/<name>.ini` (`osctl build add`, `osctl 
 `Repository`, `Ref` and `Patches` (a directory in the addon, such as os-webrtc-sas's `core-patches`). The commands
 are settable for forks that build differently (and so the tests can use a fake build).
 
+An add-on in the catalog ("Web UI, add-on catalog and stats") is added by name: `osctl build addon add <build>
+<name>` copies its repository, ref and patches into the build's definition (`--repo`/`--ref`/`--patches` override
+them), so a later change to the catalog does not change existing builds.
+
 `osctl build update [<b>…] [--force] [--verbose]`, holding a lock on the build (`.lock`, flock):
 
 1. Clone or fetch the source into `builds/<b>/src` and each addon into `builds/<b>/addons/<a>` (`--prune --tags
@@ -481,12 +485,102 @@ Accounts: `osctl user create <instance> "First Last" [--password P] [--email E]`
 once when not given) and `osctl user password <instance> "First Last" [--password P]`, typed into the console of a
 running grid or standalone (`create user …`, `reset user password …`).
 
-## Stats and web UI (phase 7)
+## Web UI, add-on catalog and stats (phase 7)
 
-`osctl-web.service` (ASP.NET Core, localhost by default): polls each running instance's ManagedStats JSON every
-minute into SQLite (MIOS's `Stats.ini` definitions are the starting set of series, with retention like MIOS's
-RRAs: 1 min for a day, 5 min for a week, 1 h for 8 weeks, 1 day for 3 years), and serves a page with status and
-graphs (static HTML/JS, no build step). Read-only to begin with.
+Decided (2026-12-11). A web UI that does everything the CLI does, for the machine's admins, with wizards for the
+common multi-step jobs, a catalog of known add-ons, and the stats graphs planned from the start. Work is tracked
+in GitHub issues in JakDaniels/opensimtools (one per part below, labels `web-ui` and `catalog`); this section keeps the design and the reasons.
+
+**Who and where.** For the machine's admins (several people, one role for now; per-user accounts and roles, such
+as an estate owner who may only restart their own instance, may come later, so the login is built so users can be
+added without a redesign). Reached on the LAN or through a reverse proxy such as Caddy (HTTPS at the proxy).
+
+**One binary, one service.** `osctl web` (ASP.NET Core, in the same `osctl` binary and package) runs as
+`osctl-web.service`, user `opensim`, listening on localhost by default (`[Web] Listen`, port, `TrustedProxies`
+in `osctl.ini`). Instances never depend on it: stopping it changes nothing for them (osctl otherwise has no daemon,
+and that stays true for running instances).
+
+**Same code as the CLI.** Reads (dashboard, lists, status, config, logs) use osctl's stores and generators
+directly, returning the same shapes as the commands' `--json`. Changes run the CLI's own commands in-process
+(`CliApp.RunAsync` with a `CliEnvironment` whose output is captured), so the UI can do everything the CLI does
+and cannot drift from it. A web feature that needs something the CLI lacks gets it in the CLI first.
+
+**Jobs.** Every change is a job: it runs one command (or a wizard's sequence), its output is streamed to the
+browser live (server-sent events) and kept (`/var/lib/osctl/web/jobs/`, pruned after a while), so a long build,
+start or backup can be left and looked at later. One job at a time per instance or build; jobs on different ones
+run side by side. Jobs record who started them.
+
+**Security.** The UI can run code (builds run git and compile any repository; the console, when it comes, runs any
+OpenSim command), so a login is required from the first version: an admin password set with
+`osctl web set-password` (hashed in `/etc/osctl/secrets.ini`), more users later; session cookie (HttpOnly,
+SameSite, Secure behind HTTPS), CSRF protection on every change, login throttle, security headers, and
+`TrustedProxies` as in SpatialAudioServer (a proxy's `X-Forwarded-*` is believed only from those addresses).
+Actions that need root (`units install`, `db init`, starting at boot) go through the existing polkit rule where it
+covers them; otherwise the UI shows the command to run as root.
+
+**Frontend.** Static HTML/JS served by the service, no build step (as SpatialAudioServer's admin UI): a small
+library vendored as ES modules (Preact + htm, or plain web components), with its licence in NOTICE. Works in
+evergreen browsers; usable on a phone for the common actions (status, start/stop/restart, logs).
+
+**Pages.**
+
+- Dashboard: instances and grids with state, regions, builds, recent jobs, `doctor` findings.
+- Instances, regions, grids, users, config sets, builds, backups, schedules, visitors, databases: every command,
+  as forms, with the CLI command shown for each action (so the UI also teaches the CLI).
+- Grid map: regions placed on the grid by location and size, overlaps shown; add, move and resize a region by
+  picking the cells.
+- Config explorer: an instance's generated configuration with the layer each value comes from (`config show` /
+  `explain` / `diff`), and the warnings (such as missing `StunServers`).
+- Logs: OpenSim.log, the console transcript and the runner log, with search and live follow.
+- Stats (below).
+- Later: the console (below).
+
+**Wizards** (a guided sequence of jobs; the inputs are collected first and checked, then each step runs and shows
+its progress; a failed step stops the wizard and says what was done and what was not):
+
+- A grid of your own with a welcome region: `grid add`, simulator `instance add`, `region add`, the owner's
+  `user create`, `grid start`.
+- A standalone with a region; a region on OSGrid (or another grid's config set).
+- A build: repository and ref, add-ons ticked from the catalog, patches; then `build update`, with the build log
+  live.
+- An add-on's configuration for an instance: the settings the catalog says it needs (e.g. SpatialAudioServer voice:
+  `ServerURI`, `APIKey`, `StunServers`), written as an override file.
+
+**Add-on catalog.** Known add-on modules, usable from the CLI as well as the UI:
+
+- A default catalog ships with osctl (`src/Osctl/Defaults/addons.ini`, updated with releases); a local catalog
+  `/etc/osctl/addons.ini` adds entries and overrides shipped ones by name. The UI's "add to catalog" writes the
+  local one.
+- An entry: name, repository, default ref, patches directory (if any), a description, a homepage, and what it needs
+  in the configuration: the ini sections and keys (required ones marked), whether they are per simulator or per
+  region (`Regions.ini`), and the example file in the repository (e.g. `os-webrtc-sas.ini.example`), which the
+  configuration wizard reads for the keys and their comments.
+- `osctl build addon add <build> <name>` takes the repository and patches from the catalog when `--repo` is not
+  given; `osctl addon list|show|add|remove` manages the local catalog.
+- Shipped to begin with: `os-webrtc-sas` (https://github.com/JakDaniels/os-webrtc-sas, patches `core-patches`),
+  `OpenSimBirds` (https://github.com/JakDaniels/OpenSimBirds), `OpenSimTide`
+  (https://github.com/JakDaniels/OpenSimTide).
+- Trust: an add-on is code that runs inside OpenSim. Adding one to the catalog (UI or CLI) shows its repository and
+  asks for confirmation; only admins can; the catalog records who added it and when. Builds record the commit
+  of each add-on (as now, in `release.ini`).
+
+**Stats.** As planned from the start: the service polls each running instance's ManagedStats JSON every minute
+into SQLite (MIOS's `Stats.ini` definitions are the starting set of series, with retention like MIOS's RRAs: 1 min
+for a day, 5 min for a week, 1 h for 8 weeks, 1 day for 3 years) and the UI graphs them.
+
+**Console (later).** The OpenSim or Robust console in the browser: xterm.js over a WebSocket bridged to the
+instance's tmux pane (attach read-write as `osctl console` does). Deferred: a command box (`osctl cmd`) and the
+live console log cover most uses until then.
+
+**Order of work** (one issue each):
+
+1. The add-on catalog in the CLI (#12): `src/Osctl/Builds/AddonCatalog.cs`, `Cli/AddonCommands.cs`,
+   `Defaults/addons.ini`.
+2. `osctl web` read-only: service, login, dashboard, lists, logs, config explorer, grid map (#13).
+3. Actions as jobs: every command from the UI, with live output (#14).
+4. Wizards (#15).
+5. Stats graphs (#16).
+6. The console in the browser (#17).
 
 ## Packaging
 
@@ -551,7 +645,7 @@ whenever one is published, signed with the key in `packaging/signing-key.asc` (i
    in SpatialAudioServer. (CI for tests starts in phase 0; this phase adds packages and releases.)
 5. **Operations** (done): visitors, backups, scheduled restarts with warnings; `region get`.
 6. **Robust and local grids.**
-7. **Stats and web UI.**
+7. **Web UI, add-on catalog and stats** ("Web UI, add-on catalog and stats"; GitHub issues).
 
 ## Testing
 

@@ -9,6 +9,14 @@ backups and scheduled restarts, Robust grids of your own; later a stats web page
 source is at `../MIOS` in the SpatialAudioServer reference tree (ideas only).
 
 ## Where we are
+- Phase 7 (web UI, add-on catalog, stats) planned 2026-12-11, no code yet: PLAN.md "Web UI, add-on catalog and
+  stats"; work tracked in GitHub issues #12–#17 (`gh issue list -R JakDaniels/opensimtools`, labels `catalog`,
+  `web-ui`), in that order. Admins only for now (users/roles maybe later); LAN or behind Caddy; browser console last.
+- **Project board** (public): "OpenSim Tools", https://github.com/users/JakDaniels/projects/2 (not the SAS board),
+  with Status Parked / ToDo / In Progress / In Testing / Ready for Release / Done. Move cards as work goes
+  (`gh project item-edit`; needs the `project` scope): In Progress when starting, In Testing while waiting on the
+  user's hands-on test, Ready for Release once tested on develop, Done at the release. New issues need adding:
+  `gh project item-add 2 --owner JakDaniels --url …`.
 - Phase 6 (Robust and local grids) under way, not released: PLAN.md "Robust and local grids". `InstanceKind.Robust`
   with `[Grid]` (`InstanceDefinition`), config set Mode `robust` (shipped `robust-hg`) and `Robust =` on a grid
   config set, `Instances/Grids.cs`, `Cli/GridCommands.cs` (`grid`, `user`), `ConfigGenerator.ForcedRobust`,

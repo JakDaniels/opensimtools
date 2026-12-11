@@ -57,11 +57,11 @@ internal static class BuildCommands
         var addon = new Command("addon", "Addon modules built into a build (copied into addon-modules/)");
 
         var build = BuildName();
-        var addonName = new Argument<string>("addon") { Description = "The addon's name (its directory in addon-modules/)" };
-        var repo = new Option<string>("--repo") { Description = "The addon's git repository", Required = true };
-        var gitRef = new Option<string>("--ref") { Description = "Branch, tag or commit (default: the repository's default branch)" };
-        var patches = new Option<string?>("--patches") { Description = "A directory in the addon whose *.patch files apply to OpenSim, e.g. core-patches" };
-        var add = new Command("add", "Add an addon to a build") { build, addonName, repo, gitRef, patches };
+        var addonName = new Argument<string>("addon") { Description = "The addon's name (its directory in addon-modules/); one from 'osctl addon list' needs no --repo" };
+        var repo = new Option<string?>("--repo") { Description = "The addon's git repository (default: the catalog's)" };
+        var gitRef = new Option<string?>("--ref") { Description = "Branch, tag or commit (default: the catalog's, or the repository's default branch)" };
+        var patches = new Option<string?>("--patches") { Description = "A directory in the addon whose *.patch files apply to OpenSim, e.g. core-patches (default: the catalog's)" };
+        var add = new Command("add", "Add an addon to a build, by name from the catalog ('osctl addon list') or with --repo") { build, addonName, repo, gitRef, patches };
         CliApp.SetAction(add, env, async (parse, _) =>
         {
             var store = new BuildStore(globals.Paths(parse));
@@ -70,12 +70,19 @@ internal static class BuildCommands
             if (definition.Addons.Any(a => a.Name == newName))
                 throw new OsctlException($"Build '{definition.Name}' already has addon '{newName}'");
 
-            var updated = definition with
+            AddonDefinition added;
+            if (parse.GetValue(repo) is { } repository)
             {
-                Addons = [.. definition.Addons, new AddonDefinition(newName, Repository(parse.GetRequiredValue(repo)),
-                    parse.GetValue(gitRef) ?? BuildDefinition.DefaultRef, parse.GetValue(patches))],
-            };
-            await SaveAsync(env, globals, parse, store, updated);
+                added = new AddonDefinition(newName, Repository(repository), parse.GetValue(gitRef) ?? BuildDefinition.DefaultRef, parse.GetValue(patches));
+            }
+            else
+            {
+                var known = new AddonCatalog(globals.Paths(parse)).Find(newName) ?? throw new OsctlException(
+                    $"'{newName}' is not in the add-on catalog ('osctl addon list'): give --repo, or add it to the catalog with 'osctl addon add'");
+                added = known.ToDefinition(parse.GetValue(gitRef), parse.GetValue(patches));
+                await env.Out.WriteLineAsync($"From the catalog: {added.Repository} ({added.Ref}){(added.Patches is null ? "" : $", patches {added.Patches}")}");
+            }
+            await SaveAsync(env, globals, parse, store, definition with { Addons = [.. definition.Addons, added] });
             return 0;
         });
 
