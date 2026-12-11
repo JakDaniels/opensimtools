@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.4.9 (2026-12-11)
+
 - osctl: builds can be made for .NET 8 or .NET 10 (`build add --dotnet`, new `build set`); each release records the
   .NET it was built for, `start` refuses when that runtime is missing, and `doctor` checks the SDK and runtimes the
   builds need instead of assuming .NET 8.
