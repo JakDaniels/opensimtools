@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.4.8 (2026-12-11)
+
 - osctl: the catalog's os-webrtc-sas no longer applies its `core-patches/` (the module works without them; they fix
   OpenSim's own voice code for other voice servers); `--patches core-patches` still applies them.
 
