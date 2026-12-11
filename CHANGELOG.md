@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.4.5 (2026-12-11)
+
 - osctl: `osctl instance set-build <instance> <build> [--restart]` changes the build an instance runs, from its next start
   or straight away with `--restart`.
 
