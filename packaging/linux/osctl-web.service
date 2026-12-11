@@ -1,0 +1,26 @@
+# Copyright 2026 Simon Annetts/Jak Daniels
+# SPDX-License-Identifier: Apache-2.0
+#
+# osctl's web interface ('osctl web'), as the opensim user. Instances do not depend on it. Set a password first
+# (sudo osctl web set-password), then: sudo systemctl enable --now osctl-web
+# Address and port: [Web] in /etc/osctl/osctl.ini (localhost:8180 by default).
+
+[Unit]
+Description=osctl web interface
+Documentation=file:///usr/share/doc/osctl/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=opensim
+Group=opensim
+UMask=0007
+ExecStart=/usr/bin/osctl web
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

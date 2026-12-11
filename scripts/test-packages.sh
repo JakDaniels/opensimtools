@@ -35,6 +35,23 @@ grep -q '^ExecStart=/usr/bin/osctl backup create --scheduled %i$' /usr/lib/syste
 test -f /usr/share/polkit-1/rules.d/50-osctl.rules
 osctl configset list
 
+echo "== the web interface"
+grep -q '^ExecStart=/usr/bin/osctl web$' /usr/lib/systemd/system/osctl-web.service
+printf 'package test password\npackage test password\n' | osctl web set-password
+check "web-users.ini group and mode" "opensim 640" "$(stat -c '%G %a' /etc/osctl/web-users.ini)"
+runuser -u opensim -- osctl web --port 8199 &
+web=$!
+# /dev/tcp is bash's (this script is sh).
+bash -c 'for _ in $(seq 1 40); do
+  if exec 3<>/dev/tcp/127.0.0.1/8199; then
+    printf "GET /api/session HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; cat <&3; exit 0
+  fi
+  sleep 0.5
+done; exit 1' 2>/dev/null | grep -q '"usersExist":true'
+echo "ok   osctl web answers as opensim"
+kill "$web" || true
+pkill -u opensim -x osctl || true
+
 echo "== a member of the opensim group, without sudo"
 useradd --create-home --groups opensim tester
 runuser -u tester -- osctl doctor || true # no systemd or .NET 8 here: warnings and failures are expected

@@ -5,6 +5,13 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- osctl: `osctl web`, a web interface for the machine's admins (`osctl-web.service`, localhost:8180 by default; set a
+  password with `sudo osctl web set-password`). It shows instances, regions on a map, grids, builds, the add-on
+  catalog, config sets, backups, schedules, visitors and `doctor`, plus each instance's configuration (where every
+  value comes from, and what changed since the last start) and its logs with search and live follow. Changing
+  things from it comes next.
+- osctl: `config show`, `config diff` and `configset show` take `--json`.
+
 ## 0.4.9 (2026-12-11)
 
 - osctl: builds can be made for .NET 8 or .NET 10 (`build add --dotnet`, new `build set`); each release records the
