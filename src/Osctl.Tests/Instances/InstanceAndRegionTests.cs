@@ -138,6 +138,42 @@ public class RegionTests
         Assert.Contains(message, (await f.Osctl([.. args])).Err);
     }
 
+    /// <summary>systemd says the instance's unit is in this state (later calls change it); other systemctl calls succeed.</summary>
+    private static void UnitState(InstanceFixture f, string name, string state) =>
+        f.Runner.Handler = (program, args) => program == "systemctl" && args.Contains("show") && args.Contains($"osctl@{name}.service")
+            ? new Osctl.Processes.ProcessResult(0,
+                $"LoadState=loaded\nActiveState={state}\nSubState=x\nResult=success\nUnitFileState=disabled\nNRestarts=0\nActiveEnterTimestamp=@1795000000\n", "")
+            : program == "systemctl" ? new Osctl.Processes.ProcessResult(0, "", "") : null;
+
+    [Fact]
+    public async Task SetBuildChangesTheBuildAndRestartsOnlyWhenAsked()
+    {
+        using var f = await WithInstances("A");
+        var builds = new Osctl.Builds.BuildStore(f.Paths);
+        builds.Save(new Osctl.Builds.BuildDefinition("b2", "/nowhere", []));
+
+        Assert.Contains("no release yet", (await f.Osctl("instance", "set-build", "A", "b2")).Err);
+        Directory.CreateDirectory(Path.Combine(builds.ReleaseDir("b2", "r1"), "bin"));
+        builds.SetCurrent("b2", "r1");
+        Assert.Contains("There is no build 'nope'", (await f.Osctl("instance", "set-build", "A", "nope")).Err);
+        Assert.Contains("already runs build 'b1'", (await f.Osctl("instance", "set-build", "A", "b1")).Err);
+
+        UnitState(f, "A", "inactive");
+        var (exit, output, err) = await f.Osctl("instance", "set-build", "A", "b2", "--restart");
+        Assert.Equal(0, exit);
+        Assert.Equal("b2", f.Instances.Load("A").Build);
+        Assert.Contains("from its next start", output);
+        Assert.Contains("osctl backup create A", err);
+        Assert.DoesNotContain(f.Runner.Calls, c => c.Contains("restart"));
+
+        UnitState(f, "A", "active");
+        Assert.Contains("osctl restart A", await f.Ok("instance", "set-build", "A", "b1"));
+        Assert.DoesNotContain(f.Runner.Calls, c => c.Contains("restart"));
+        Assert.Contains("restarted", await f.Ok("instance", "set-build", "A", "b2", "--restart"));
+        Assert.Contains(f.Runner.Calls, c => c.Contains("restart osctl@A.service"));
+        Assert.Equal("b2", f.Instances.Load("A").Build);
+    }
+
     [Fact]
     public async Task RenameMoveSetAndRemove()
     {

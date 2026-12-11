@@ -468,6 +468,10 @@ Builds and releases:
   builds anyway.
 - Instances use a new release from their next start. `osctl build update sas-dev --restart` restarts the running
   ones straight away.
+- An instance changes build with `osctl instance set-build Test1 sas-dev`, again from its next start (`--restart`
+  restarts it now if it is running). OpenSim migrates databases forwards only, so a build with an older OpenSim may
+  not start on databases a newer one has used, and add-on modules the configuration names must be in the new build:
+  take a backup first.
 - The last 3 releases are kept (`--keep N` on `build add`). `osctl build rollback sas-dev` goes back one.
 - `osctl build show sas-dev` lists the releases.
 
@@ -726,7 +730,7 @@ options, and name a command for only that branch: `osctl help --tree --options r
 | `osctl build add\|list\|show\|update\|rollback\|remove` | Named OpenSim builds. |
 | `osctl build addon add\|remove` | A build's addon modules. |
 | `osctl configset list\|show\|fetch` | Config sets. |
-| `osctl instance add\|list\|show\|delete` | Instances. |
+| `osctl instance add\|list\|show\|set-build\|delete` | Instances. `set-build <instance> <build> [--restart]` changes the build an instance runs. |
 | `osctl region add\|list\|remove\|rename\|move\|set\|get` | Regions. `rename` and `move` keep the region's UUID, so its contents stay; `move --size 512` changes a region's size (take an OAR first when making it smaller). |
 | `osctl region defaults get\|set --global\|--instance <instance>` | Region defaults, for every region or one instance's. |
 | `osctl list` | Every instance with its regions. |

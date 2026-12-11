@@ -5,6 +5,9 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- osctl: `osctl instance set-build <instance> <build> [--restart]` changes the build an instance runs, from its next start
+  or straight away with `--restart`.
+
 ## 0.4.4 (2026-12-09)
 
 - osctl: `osctl region move <region> --size 512` changes a region's size; growing it is checked against its neighbours.
