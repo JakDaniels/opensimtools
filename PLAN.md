@@ -98,6 +98,7 @@ osctl configset list|fetch [<set>]
 osctl db init                        create MariaDB users; per-instance DBs are made by 'instance add'
 osctl instance add <name> --build B --configset S [--db mariadb|sqlite] [--estate NAME --estate-owner "First Last"]
 osctl instance list|show|delete <name>
+osctl instance set-build <name> <build> [--restart]
 osctl region add <region> --instance I --location X,Y [--size 256..4096] [--port P] [--uuid U]
 osctl region list|remove|rename|move|set|get <region> …
 osctl list                           instances and regions table (as mios --list), with state

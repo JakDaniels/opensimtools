@@ -23,6 +23,7 @@ internal static class InstanceCommands
         command.Add(Add(env, globals));
         command.Add(InstanceList(env, globals));
         command.Add(Show(env, globals));
+        command.Add(SetBuild(env, globals));
         command.Add(Delete(env, globals));
         return command;
     }
@@ -178,6 +179,58 @@ internal static class InstanceCommands
             await env.Out.WriteLineAsync($"HTTP port:  {(info.Port == 0 ? "- (no regions)" : info.Port.ToString())}");
             await env.Out.WriteLineAsync();
             WriteRegions(env.Out, info.Regions);
+            return 0;
+        });
+        return command;
+    }
+
+    private static Command SetBuild(CliEnvironment env, GlobalOptions globals)
+    {
+        var name = InstanceName();
+        var build = new Argument<string>("build") { Description = "The build it should run ('osctl build list' shows them)" };
+        var restart = new Option<bool>("--restart") { Description = "Restart it now if it is running (otherwise the build is used from its next start)" };
+        var command = new Command("set-build", "Change the build an instance runs") { name, build, restart };
+        CliApp.SetAction(command, env, async (parse, ct) =>
+        {
+            var paths = globals.Paths(parse);
+            var store = new InstanceStore(paths);
+            var builds = new BuildStore(paths);
+            var instance = store.Load(parse.GetRequiredValue(name));
+            var buildName = parse.GetRequiredValue(build);
+            if (!builds.Exists(buildName))
+                throw new OsctlException($"There is no build '{buildName}'; 'osctl build list' shows the builds");
+            if (builds.Current(buildName) is null)
+                throw new OsctlException($"Build '{buildName}' has no release yet; run 'osctl build update {buildName}'");
+            if (buildName == instance.Build)
+                throw new OsctlException($"Instance '{instance.Name}' already runs build '{buildName}'");
+
+            if (globals.IsDryRun(parse))
+            {
+                await env.Out.WriteLineAsync($"would change instance '{instance.Name}' from build '{instance.Build}' to '{buildName}'");
+                return 0;
+            }
+            store.Save(instance with { Build = buildName });
+            await env.Out.WriteLineAsync($"Instance '{instance.Name}' now runs build '{buildName}' (was '{instance.Build}').");
+            await env.Error.WriteLineAsync(
+                "osctl: warning: OpenSim migrates its databases forwards only: a build with an older OpenSim may not start on " +
+                "databases a newer one has used, and add-on modules the configuration names (such as os-webrtc-sas) must be " +
+                $"in the new build too. Take a backup first ('osctl backup create {instance.Name}') if you have not.");
+
+            var supervisor = RunCommands.Supervisor(env, globals, parse);
+            var running = (await supervisor.StatusAsync(instance.Name, ct)).State is Running.InstanceState.Running or Running.InstanceState.Starting;
+            if (!running)
+            {
+                await env.Out.WriteLineAsync("It is not running: it uses the new build from its next start.");
+                return 0;
+            }
+            if (!parse.GetValue(restart))
+            {
+                await env.Out.WriteLineAsync($"It is running the old build until it restarts: osctl restart {instance.Name}");
+                return 0;
+            }
+            await env.Out.WriteAsync($"Restarting {instance.Name} … ");
+            await supervisor.RestartAsync(instance.Name, ct);
+            await env.Out.WriteLineAsync("restarted");
             return 0;
         });
         return command;
