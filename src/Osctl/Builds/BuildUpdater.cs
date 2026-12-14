@@ -229,6 +229,9 @@ public sealed class BuildUpdater(
             {
                 ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
                 ["DOTNET_NOLOGO"] = "1",
+                // No MSBuild worker nodes left running after the build (they stay ~15 minutes otherwise, e.g. under
+                // the web service, and a cancelled build would leave them behind).
+                ["MSBUILDDISABLENODEREUSE"] = "1",
             },
             OutputLine: line =>
             {

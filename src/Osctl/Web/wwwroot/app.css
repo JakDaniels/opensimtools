@@ -58,6 +58,8 @@ code { background: var(--code); padding: .05rem .3rem; border-radius: 4px; }
 .s-running, .s-ok { color: var(--ok); }
 .s-starting, .s-stopping, .s-warning { color: var(--warn); }
 .s-broken, .s-failed, .s-crashed { color: var(--bad); }
+.s-succeeded, .s-current { color: var(--ok); }
+.s-cancelled, .s-interrupted { color: var(--warn); }
 .s-stopped { color: var(--muted); }
 
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
@@ -74,6 +76,10 @@ input, select { background: var(--panel); border: 1px solid var(--line); border-
 button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: .35rem .8rem; cursor: pointer; }
 button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
 button.link { background: none; color: var(--accent); padding: 0; }
+button.danger { background: var(--bad); }
+button.small { padding: .1rem .5rem; font-size: .85rem; }
+a.button { display: inline-block; background: var(--accent); color: #fff; border-radius: 6px; padding: .35rem .8rem; }
+a.button:hover { text-decoration: none; }
 button:disabled { opacity: .5; cursor: default; }
 label { display: inline-flex; gap: .35rem; align-items: center; }
 
@@ -104,3 +110,41 @@ svg.map line.cell { stroke: var(--line); stroke-width: 1; }
 details > summary { cursor: pointer; color: var(--muted); }
 .from { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .layer-osctl { color: var(--accent); }
+
+.actions { display: flex; gap: .4rem; flex-wrap: wrap; margin: 0 0 .9rem; }
+.actions button:not(.primary):not(.danger) { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+.row-actions { display: inline-flex; gap: .3rem; white-space: nowrap; }
+.row-actions button { padding: .1rem .5rem; font-size: .8rem; }
+.row-actions button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+
+dialog.run { width: min(720px, 94vw); max-height: 90vh; border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.2rem;
+  background: var(--panel); color: var(--text); }
+dialog.run::backdrop { background: rgb(0 0 0 / .45); }
+dialog.run h2 { margin: 0 0 .2rem; font-family: ui-monospace, Menlo, Consolas, monospace; }
+dialog.run form { display: grid; gap: .7rem; }
+.fields { display: grid; gap: .65rem; margin-top: .4rem; }
+.field { display: grid; gap: .2rem; }
+.field .label { font-size: .9rem; }
+.field input:not([type=checkbox]), .field select { width: 100%; }
+.req { color: var(--warn); font-size: .8rem; }
+.help { color: var(--muted); font-size: .82rem; }
+label.check { display: inline-flex; gap: .45rem; align-items: center; }
+.danger-text { color: var(--bad); font-weight: 600; }
+.many { display: grid; gap: .3rem; margin-bottom: .3rem; }
+.many-row { display: flex; gap: .3rem; }
+.many-row input, .many-row select { flex: 1; }
+.preview { background: var(--code); border-radius: 8px; padding: .5rem .7rem; overflow-wrap: anywhere; }
+.preview code { background: none; padding: 0; }
+.buttons { display: flex; justify-content: flex-end; gap: .5rem; }
+
+.cmd-group { margin-bottom: 1rem; }
+.cmd { padding: .3rem 0; border-top: 1px solid var(--line); }
+.cmd:first-of-type { border-top: 0; }
+.cmd .badge { margin-left: .5rem; }
+pre.log.job { min-height: 8rem; }
+
+svg.map rect.slot { fill: transparent; cursor: crosshair; }
+svg.map rect.slot:hover { fill: var(--sel); }
+svg.map.mode-add rect.region { cursor: not-allowed; }
+svg.map rect.picked { stroke: var(--accent); stroke-width: 4; }
+svg.map line.cell { pointer-events: none; }

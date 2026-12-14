@@ -736,7 +736,8 @@ timers.
 
 ## The web interface
 
-`osctl web` serves a web interface for the machine's admins. For now it shows things; changing them comes next.
+`osctl web` serves a web interface for the machine's admins: it shows everything osctl knows, and runs osctl's
+commands for you.
 
 - **Dashboard:** the instances and their state, builds, and what `osctl doctor` finds.
 - **Lists and details:** instances, regions, grids, builds and their releases, the add-on catalog, config sets,
@@ -746,10 +747,30 @@ timers.
     earlier files it replaced, and what changed since the last start;
   - **Logs:** OpenSim.log, the console transcript and the runner log, with search through the whole file and live
     follow.
-- **Map:** the regions of each grid placed by location and size; overlapping regions are marked.
+- **Map:** the regions of each grid placed by location and size; overlapping regions are marked. Switch it to
+  "Add a region" and click an empty square, or "Move a region", click one, then click where it goes; each opens the
+  command's form, filled in.
+- **Changes:** buttons on each page (Start, Stop, Back up now, Add a region, Update, …) open the command's form.
+  **Run** lists every command. Each form is made from the command's own definition and shows the command line it
+  will run, so the web interface also teaches the CLI. "Dry run" adds `--dry-run`.
+- **Jobs:** every command you run is a job. Its output appears live, and stays under `/var/lib/osctl/web/jobs/`
+  for 30 days, with who ran it. Leaving the page doesn't stop it; **Jobs** lists them, and a running job can be
+  cancelled. Only one job at a time can work on an instance or a build; a second is refused until the first ends.
+  Jobs on different ones run side by side.
 
-Every page reads through osctl's own commands (with `--json`), so it shows exactly what the CLI shows. Instances
-do not depend on the web interface: stopping it changes nothing for them.
+Every page reads through osctl's own commands (with `--json`), and every change runs one, so the web interface
+does exactly what the CLI does. Instances do not depend on the web interface: stopping it changes nothing for them
+(jobs still running are cancelled).
+
+**What it won't run for you:**
+
+- **Commands that need root**, such as `db init`, and under the system supervisor also `units install`,
+  `enable`/`disable` and `schedule …`. The form shows the `sudo osctl …` line to run on the server instead.
+- **Commands that need a terminal**: `console`, `run`, and the `web` commands themselves.
+- **Removing things** (`instance delete`, `region remove`, `build remove`, `backup prune`, `backup restore`, …) runs
+  only after you tick "Yes: this cannot be undone".
+
+Passwords given in a form (`user create --password`, `--estate-owner-password`) are masked in the job's record.
 
 **Setting it up:**
 
@@ -808,6 +829,7 @@ until Ctrl-c.
 | `/etc/systemd/system/osctl-*@<instance>.timer` | The instances' scheduled restarts and backups (written by `osctl schedule` or `sudo osctl units install`). |
 | `/var/log/osctl/<instance>/` | `OpenSim.log`, `console.log`, console history, crash reports. |
 | `/var/cache/osctl/assets/<grid>/` | The asset cache, one per grid. |
+| `/var/lib/osctl/web/jobs/` | The web interface's jobs: who ran what, and its output (kept 30 days). |
 | `/run/osctl/` | Console sockets and run state while instances run. |
 
 ## Upgrading and removing

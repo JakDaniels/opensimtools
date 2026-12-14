@@ -1,8 +1,9 @@
 // Copyright 2026 Simon Annetts/Jak Daniels
 // SPDX-License-Identifier: Apache-2.0
 
-// osctl's web interface (read-only for now). No framework and no build step: the DOM is made with h(), never from
-// HTML strings, so text from logs and configuration cannot become markup.
+// osctl's web interface. No framework and no build step: the DOM is made with h(), never from HTML strings, so text
+// from logs and configuration cannot become markup. Changes run osctl's own commands as jobs (forms made from the
+// CLI's definition, each showing the command it runs).
 
 const main = document.getElementById("main");
 let session = null;
@@ -18,7 +19,7 @@ function h(tag, props, ...children) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.setAttribute("class", v);
     else if (k === "style") for (const [p, val] of Object.entries(v)) el.style.setProperty(p, val);
-    else if (k in el && !svg) el[k] = v;
+    else if (k in el && !svg && k !== "list") el[k] = v;   // 'list' (a datalist's id) is read-only as a property
     else el.setAttribute(k, v === true ? "" : v);
   }
   add(el, children);
@@ -145,6 +146,9 @@ const pages = [
   [/^\/schedules$/, schedules],
   [/^\/visitors$/, visitors],
   [/^\/doctor$/, doctor],
+  [/^\/run$/, runPage],
+  [/^\/jobs$/, jobsPage],
+  [/^\/jobs\/([^/]+)$/, jobPage],
 ];
 
 async function route() {
@@ -168,8 +172,8 @@ async function route() {
 }
 
 async function dashboard() {
-  const [status, list, buildList, checks, gridList] = await Promise.all([
-    api("/status"), api("/instances"), api("/builds"), api("/doctor"), api("/grids")]);
+  const [status, list, buildList, checks, gridList, jobList] = await Promise.all([
+    api("/status"), api("/instances"), api("/builds"), api("/doctor"), api("/grids"), api("/jobs")]);
   const states = Object.fromEntries(status.map(s => [s.name, s]));
   const running = status.filter(s => s.state === "running").length;
   const problems = checks.filter(c => c.status !== "ok");
@@ -185,6 +189,9 @@ async function dashboard() {
     instanceTable(list, states),
     h("h2", {}, "Builds"),
     buildTable(buildList),
+    h("h2", {}, "Recent jobs"),
+    jobTable(jobList.slice(0, 5)),
+    jobList.length > 5 ? h("p", {}, link("#/jobs", "All jobs")) : null,
     h("h2", {}, "Doctor"),
     problems.length
       ? table([["Check", c => c.name], ["Status", c => badge(c.status)], ["Detail", c => c.detail], ["What to do", c => c.hint ? h("code", {}, c.hint) : null]], problems)
@@ -206,13 +213,20 @@ function instanceTable(list, states) {
 
 async function instances() {
   const [status, list] = await Promise.all([api("/status"), api("/instances")]);
-  show(h("h1", {}, "Instances"), instanceTable(list, Object.fromEntries(status.map(s => [s.name, s]))));
+  show(h("h1", {}, "Instances"),
+    actions(act("Add an instance", "instance add", {}, "primary"), act("Start all", "start"), act("Stop all", "stop"), act("Restart all", "restart")),
+    instanceTable(list, Object.fromEntries(status.map(s => [s.name, s]))));
 }
 
 async function instance(name, tab = "overview") {
   const base = `#/instances/${enc(name)}`;
+  const one = { names: [name] };
   const header = [
     h("h1", {}, name),
+    actions(act("Start", "start", one, "primary"), act("Stop", "stop", one), act("Restart", "restart", one),
+      act("Console command", "cmd", { instance: name }), act("Back up now", "backup create", one),
+      act("Add a region", "region add", { "--instance": name }), act("Create an avatar", "user create", { instance: name }),
+      act("Change build", "instance set-build", { name }), act("Delete", "instance delete", { name }, "danger")),
     tabs([[base, "Overview"], [`${base}/config`, "Configuration"], [`${base}/logs`, "Logs"], [`${base}/backups`, "Backups"]],
       tab === "overview" ? base : `${base}/${tab}`),
   ];
@@ -220,7 +234,7 @@ async function instance(name, tab = "overview") {
   if (tab === "logs") return logs(name, header);
   if (tab === "backups") {
     const list = await api(`/backups?instance=${enc(name)}`);
-    return show(header, backupTable(list));
+    return show(header, actions(act("Back up now", "backup create", one, "primary"), act("Prune old backups", "backup prune", one)), backupTable(list));
   }
   const [info, status] = await Promise.all([api(`/instances/${enc(name)}`), api("/status")]);
   const s = status.find(x => x.name === name) || {};
@@ -265,24 +279,36 @@ async function region(instanceName, name) {
   const settings = await api(`/regions/${enc(name)}?instance=${enc(instanceName)}`);
   const rows = Array.isArray(settings) ? settings
     : Object.entries(settings.settings || settings).map(([key, value]) => (typeof value === "object" && value !== null ? { key, ...value } : { key, value }));
+  const which = { region: name, "--instance": instanceName };
   show(h("h1", {}, name), h("p", {}, "In ", link(`#/instances/${enc(instanceName)}`, instanceName)),
+    actions(act("Change settings", "region set", { region: name, "--instance": instanceName }, "primary"),
+      act("Move or resize", "region move", which), act("Rename", "region rename", which), act("Remove", "region remove", which, "danger")),
     table([["Setting", r => r.key ?? r.name], ["Value", r => String(r.value ?? "")], ["From", r => r.origin ? h("span", { class: "from" }, r.origin) : null]], rows));
 }
 
 // The grid map: every region on its grid, one cell per 256 m, coloured by instance; overlapping regions outlined.
+// In "Add" mode a click on an empty cell adds a region there; in "Move" a click picks a region, the next one where
+// its south-west corner goes (both open the command's form, filled in).
 async function gridMap() {
   const list = await api("/regions");
-  if (!list.length) return show(h("h1", {}, "Map"), h("p", { class: "muted" }, "No regions yet."));
+  const addFirst = act("Add a region", "region add", {}, "primary");
+  if (!list.length) return show(h("h1", {}, "Map"), h("p", { class: "muted" }, "No regions yet."), actions(addFirst));
   const byGrid = {};
   for (const r of list) (byGrid[r.grid] ||= []).push(r);
-  const select = h("select", { onchange: () => draw() }, Object.keys(byGrid).sort().map(g => h("option", { value: g }, g)));
+  const select = h("select", { onchange: () => { picked = null; draw(); } }, Object.keys(byGrid).sort().map(g => h("option", { value: g }, g)));
+  const mode = h("select", { onchange: () => { picked = null; draw(); } },
+    [["view", "Look"], ["add", "Add a region"], ["move", "Move a region"]].map(([v, t]) => h("option", { value: v }, t)));
+  const hint = h("span", { class: "muted" });
   const holder = h("div");
   const palette = ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#b279a2", "#ff9da6", "#9d755d", "#eeca3b", "#bab0ac"];
+  let picked = null;
   function draw() {
     const grid = byGrid[select.value];
+    const editing = mode.value !== "view";
+    const margin = editing ? 3 : 1;
     const cells = r => Math.max(1, Math.round(r.size / 256));
-    const minX = Math.min(...grid.map(r => r.x)) - 1, minY = Math.min(...grid.map(r => r.y)) - 1;
-    const maxX = Math.max(...grid.map(r => r.x + cells(r))) + 1, maxY = Math.max(...grid.map(r => r.y + cells(r))) + 1;
+    const minX = Math.min(...grid.map(r => r.x)) - margin, minY = Math.min(...grid.map(r => r.y)) - margin;
+    const maxX = Math.max(...grid.map(r => r.x + cells(r))) + margin, maxY = Math.max(...grid.map(r => r.y + cells(r))) + margin;
     const w = maxX - minX, ht = maxY - minY;
     const px = Math.max(24, Math.min(96, Math.floor(900 / Math.max(w, ht))));
     const instancesSeen = [...new Set(grid.map(r => r.instance))];
@@ -292,35 +318,62 @@ async function gridMap() {
       if (a === b) continue;
       if (a.x < b.x + cells(b) && b.x < a.x + cells(a) && a.y < b.y + cells(b) && b.y < a.y + cells(a)) overlaps.add(a);
     }
-    const svg = h("svg", { class: "map", width: w * px, height: ht * px, viewBox: `0 0 ${w * px} ${ht * px}` });
+    hint.textContent = {
+      view: "One square is 256 m. Click a region for its settings.",
+      add: "Click an empty square: the new region's south-west corner goes there.",
+      move: picked ? `Moving ${picked.name}: click where its south-west corner should go.` : "Click the region to move.",
+    }[mode.value];
+    const svg = h("svg", { class: `map mode-${mode.value}`, width: w * px, height: ht * px, viewBox: `0 0 ${w * px} ${ht * px}` });
+    // Grid y grows northwards; the screen's downwards.
+    const gx = i => minX + i, gy = j => maxY - 1 - j;
+    if (editing) {
+      for (let i = 0; i < w; i++) for (let j = 0; j < ht; j++) {
+        const x = gx(i), y = gy(j);
+        const slot = h("rect", { class: "slot", x: i * px, y: j * px, width: px, height: px }, h("title", {}, `${x}, ${y}`));
+        slot.addEventListener("click", () => pick(x, y));
+        svg.append(slot);
+      }
+    }
     for (let i = 0; i <= w; i++) svg.append(h("line", { class: "cell", x1: i * px, y1: 0, x2: i * px, y2: ht * px }));
     for (let j = 0; j <= ht; j++) svg.append(h("line", { class: "cell", x1: 0, y1: j * px, x2: w * px, y2: j * px }));
     for (const r of grid) {
-      // Grid y grows northwards; the screen's downwards.
       const x = (r.x - minX) * px, y = (maxY - r.y - cells(r)) * px, size = cells(r) * px;
-      const rect = h("rect", {
-        class: overlaps.has(r) ? "region overlap" : "region", x, y, width: size, height: size, fill: colour(r.instance), "fill-opacity": .75,
-      }, h("title", {}, `${r.name} (${r.instance})\n${r.x}, ${r.y}  ${r.size} m${overlaps.has(r) ? "\nOVERLAPS another region" : ""}`));
-      rect.addEventListener("click", () => { location.hash = `#/regions/${enc(r.instance)}/${enc(r.name)}`; });
+      const cls = ["region", overlaps.has(r) ? "overlap" : null, picked === r ? "picked" : null].filter(c => c).join(" ");
+      const rect = h("rect", { class: cls, x, y, width: size, height: size, fill: colour(r.instance), "fill-opacity": .75 },
+        h("title", {}, `${r.name} (${r.instance})\n${r.x}, ${r.y}  ${r.size} m${overlaps.has(r) ? "\nOVERLAPS another region" : ""}`));
+      rect.addEventListener("click", () => {
+        if (mode.value === "move") { picked = picked === r ? null : r; draw(); }
+        else if (mode.value === "view") location.hash = `#/regions/${enc(r.instance)}/${enc(r.name)}`;
+      });
       svg.append(rect, h("text", { x: x + 4, y: y + 14 }, r.name), h("text", { x: x + 4, y: y + 28 }, `${r.x},${r.y}`));
     }
     fill(holder,
       h("div", { class: "legend" }, instancesSeen.map(i => h("span", { style: { "--c": colour(i) } }, i))),
       overlaps.size ? h("p", { class: "error" }, `Overlapping regions: ${[...overlaps].map(r => r.name).join(", ")}`) : null,
+      picked ? actions(act(`Change ${picked.name}'s size`, "region move", { region: picked.name, "--instance": picked.instance })) : null,
       h("div", { class: "map-wrap" }, svg));
+    function pick(x, y) {
+      if (mode.value === "add") {
+        const only = instancesSeen.length === 1 ? { "--instance": instancesSeen[0] } : {};
+        runDialog("region add", { "--location": `${x},${y}`, ...only });
+      } else if (mode.value === "move" && picked) {
+        runDialog("region move", { region: picked.name, "--instance": picked.instance, "--location": `${x},${y}` });
+      }
+    }
   }
-  show(h("h1", {}, "Map"), h("div", { class: "toolbar" }, h("label", {}, "Grid ", select),
-    h("span", { class: "muted" }, "One square is 256 m. Click a region for its settings.")), holder);
+  show(h("h1", {}, "Map"), h("div", { class: "toolbar" }, h("label", {}, "Grid ", select), h("label", {}, "Click to ", mode), hint), holder);
   draw();
 }
 
 async function grids() {
   const list = await api("/grids");
-  show(h("h1", {}, "Grids"), table([
+  show(h("h1", {}, "Grids"), actions(act("Add a grid", "grid add", {}, "primary")), table([
     ["Grid", g => link(`#/instances/${enc(g.name)}`, g.name)],
     ["Name", g => g.gridName], ["Nick", g => g.nick], ["Login URI", g => h("code", {}, g.loginUri)],
     ["Ports", g => `${g.publicPort} / ${g.privatePort}`], ["Default region", g => g.defaultRegion],
     ["Simulators", g => g.simulators.map((s, i) => [i ? ", " : "", link(`#/instances/${enc(s)}`, s)])],
+    ["", g => rowActions(act("Start", "grid start", { grid: g.name }), act("Stop", "grid stop", { grid: g.name }),
+      act("Restart", "grid restart", { grid: g.name }), act("Change", "grid set", { grid: g.name }))],
   ], list, "No grids of your own: 'osctl grid add' makes one."));
 }
 
@@ -337,12 +390,15 @@ function buildTable(list) {
 }
 
 async function builds() {
-  show(h("h1", {}, "Builds"), buildTable(await api("/builds")));
+  show(h("h1", {}, "Builds"), actions(act("Add a build", "build add", {}, "primary"), act("Update all", "build update")),
+    buildTable(await api("/builds")));
 }
 
 async function build(name) {
   const b = await api(`/builds/${enc(name)}`);
   show(h("h1", {}, b.name),
+    actions(act("Update", "build update", { names: [name] }, "primary"), act("Change", "build set", { name }),
+      act("Add an add-on", "build addon add", { name }), act("Roll back", "build rollback", { name }), act("Remove", "build remove", { name }, "danger")),
     h("div", { class: "card" }, kv([
       ["Repository", h("code", {}, b.repository)], ["Ref", b.ref],
       [".NET", b.dotnet ?? (b.prebuild !== "sh runprebuild.sh" ? "whatever its Prebuild builds for" : "OpenSim's default")],
@@ -350,7 +406,8 @@ async function build(name) {
       ["Patches", b.patches], ["Keeps", `${b.keepReleases} releases`],
     ])),
     h("h2", {}, "Add-ons"),
-    table([["Add-on", a => link(`#/addons/${enc(a.name)}`, a.name)], ["Repository", a => h("code", {}, a.repository)], ["Ref", a => a.ref], ["Patches", a => a.patches]], b.addons),
+    table([["Add-on", a => link(`#/addons/${enc(a.name)}`, a.name)], ["Repository", a => h("code", {}, a.repository)], ["Ref", a => a.ref], ["Patches", a => a.patches],
+      ["", a => rowActions(act("Remove", "build addon remove", { name, addon: a.name }, "danger"))]], b.addons, "None."),
     h("h2", {}, "Releases"),
     table([
       ["", r => r.current ? badge("current") : null], ["Release", r => r.name], [".NET", r => r.tfm],
@@ -360,7 +417,7 @@ async function build(name) {
 
 async function addons() {
   const list = await api("/addons");
-  show(h("h1", {}, "Add-on catalog"), table([
+  show(h("h1", {}, "Add-on catalog"), actions(act("Add to the catalog", "addon add", {}, "primary")), table([
     ["Add-on", a => link(`#/addons/${enc(a.name)}`, a.name)], ["Source", a => a.source], ["Description", a => a.description],
     ["Scope", a => a.scope], ["Repository", a => h("code", {}, a.repository)],
   ], list));
@@ -368,7 +425,10 @@ async function addons() {
 
 async function addon(name) {
   const a = await api(`/addons/${enc(name)}`);
-  show(h("h1", {}, a.name), h("div", { class: "card" }, kv([
+  show(h("h1", {}, a.name),
+    actions(act("Add to a build", "build addon add", { addon: a.name }, "primary"),
+      a.source !== "shipped" ? act("Remove from the catalog", "addon remove", { name: a.name }, "danger") : null),
+    h("div", { class: "card" }, kv([
     ["Description", a.description], ["Repository", h("code", {}, a.repository)], ["Ref", a.ref], ["Patches", a.patches],
     ["Homepage", a.homepage ? h("a", { href: a.homepage, rel: "noopener noreferrer", target: "_blank" }, a.homepage) : null],
     ["Settings go", a.scope], ["Needs", (a.required || []).join(", ")], ["Per-region keys", (a.regionKeys || []).join(", ")],
@@ -379,7 +439,7 @@ async function addon(name) {
 
 async function configsets() {
   const list = await api("/configsets");
-  show(h("h1", {}, "Config sets"), table([
+  show(h("h1", {}, "Config sets"), actions(act("Fetch downloads", "configset fetch", {}, "primary")), table([
     ["Config set", c => link(`#/configsets/${enc(c.name)}`, c.name)], ["Mode", c => c.mode], ["Grid", c => c.grid ?? "(own)"],
     ["Fetched", c => c.fetched ? "yes" : "no"], ["Description", c => c.description],
   ], list));
@@ -387,7 +447,7 @@ async function configsets() {
 
 async function configset(name) {
   const c = await api(`/configsets/${enc(name)}`);
-  show(h("h1", {}, c.name), h("p", {}, c.description),
+  show(h("h1", {}, c.name), h("p", {}, c.description), actions(act("Fetch its downloads", "configset fetch", { names: [name] })),
     h("div", { class: "card" }, kv([["Mode", c.mode], ["Grid", c.grid ?? "each instance is its own"], ["Loads", c.load.join(", ")], ["Definition", h("code", {}, c.file)]])),
     h("h2", {}, "Files"),
     table([["File", f => f.path], ["From", f => f.kind], ["Source", f => h("code", {}, f.source)], ["Downloaded", f => f.kind === "url" ? (f.fetched ? "yes" : "not yet") : null]], c.files),
@@ -401,18 +461,23 @@ function backupTable(list) {
     ["Complete", b => b.complete ? "yes" : badge("failed")], ["Size", b => bytes(b.bytes), "num"],
     ["Contents", b => b.items.map(i => i.error ? h("div", { class: "warn" }, `${i.what}: ${i.error}`) : h("div", {}, i.what))],
     ["Directory", b => h("span", { class: "from" }, b.dir)],
+    ["", b => rowActions(act("Restore…", "backup restore", { instance: b.instance, backup: b.name }, "danger"))],
   ], list, "No backups yet.");
 }
 
 async function backups() {
-  show(h("h1", {}, "Backups"), backupTable(await api("/backups")));
+  show(h("h1", {}, "Backups"), actions(act("Back up now", "backup create", {}, "primary"), act("Prune old backups", "backup prune")),
+    backupTable(await api("/backups")));
 }
 
 async function schedules() {
   const list = await api("/schedules");
-  show(h("h1", {}, "Schedules"), table([
+  show(h("h1", {}, "Schedules"),
+    actions(act("Schedule restarts", "schedule restart", {}, "primary"), act("Schedule backups", "schedule backup")),
+    table([
     ["Instance", s => link(`#/instances/${enc(s.instance)}`, s.instance)], ["Job", s => s.job], ["When", s => s.when],
     ["Detail", s => s.detail], ["Next", s => s.next ? when(s.next) : null], ["Timer", s => h("code", {}, s.timer)],
+    ["", s => rowActions(act("Remove", "schedule remove", { instance: s.instance, job: s.job }, "danger"))],
   ], list, "Nothing is scheduled."));
 }
 
@@ -471,6 +536,7 @@ async function configExplorer(name, header) {
     ]) : h("p", { class: "muted" }, "Nothing matches."));
   }
   show(header,
+    actions(act("Override a setting", "config set", { "--instance": name }, "primary"), act("Write the files now", "config generate", { instances: [name] })),
     config.warnings.map(w => h("div", { class: "notice" }, w)),
     diff ? h("div", { class: "card" }, h("h2", {}, "Since the last start"),
       diff.error ? h("p", { class: "muted" }, diff.error)
@@ -530,6 +596,298 @@ async function logs(name, header) {
   show(header, h("div", { class: "toolbar" }, file, lines, search, h("button", { class: "secondary", onclick: () => load() }, "Search / reload"),
     h("label", {}, follow, "Follow"), info), pre);
   load();
+}
+
+// ---------------------------------------------------------------- commands and jobs
+
+// The commands the web can run, from the CLI's own definition (GET /api/commands): loaded once per session.
+let commandInfo = null;
+async function commandList() {
+  if (!commandInfo) commandInfo = await api("/commands");
+  return commandInfo;
+}
+
+// A button that opens a command's form, with some of it filled in.
+const act = (label, path, values = {}, kind = "secondary") =>
+  h("button", { type: "button", class: kind, onclick: () => runDialog(path, values) }, label);
+const actions = (...buttons) => h("div", { class: "actions" }, buttons);
+const rowActions = (...buttons) => h("span", { class: "row-actions" }, buttons);
+
+// The command as typed at a shell, as the server shows it.
+const quote = a => a.length && /^[\w\-.,:/=@+%]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`;
+const isSecret = name => name.startsWith("--") && name.endsWith("password");
+function commandLine(args, sudo) {
+  const shown = [];
+  for (let i = 0; i < args.length; i++) {
+    shown.push(args[i]);
+    if (isSecret(args[i]) && i + 1 < args.length) { shown.push("********"); i++; }
+  }
+  return (sudo ? "sudo osctl " : "osctl ") + shown.map(quote).join(" ");
+}
+
+// What a parameter's value is likely to be: names of things that exist, as suggestions (typing anything still works).
+function suggestionKind(path, p) {
+  const first = path.split(" ")[0], n = p.name;
+  if (["instance", "instances", "--instance", "--to"].includes(n)) return "instances";
+  if (n === "build" || n === "--build") return "builds";
+  if (n === "region") return "regions";
+  if (n === "grid") return path === "grid add" ? null : "grids";
+  if (n === "addon") return "addons";
+  if (n === "--configset") return "configsets";
+  if (n === "--default-region") return "regions";
+  if (n === "name" || n === "names") {
+    if (path.endsWith(" add") && path !== "build addon add") return null;   // a new name
+    return { build: "builds", addon: "addons", configset: "configsets", grid: "grids" }[first] || "instances";
+  }
+  return null;
+}
+
+const suggestionSources = {
+  instances: () => api("/instances").then(l => l.map(i => i.name)),
+  builds: () => api("/builds").then(l => l.map(b => b.name)),
+  regions: () => api("/regions").then(l => [...new Set(l.map(r => r.name))]),
+  grids: () => api("/grids").then(l => l.map(g => g.name)),
+  addons: () => api("/addons").then(l => l.map(a => a.name)),
+  configsets: () => api("/configsets").then(l => l.map(c => c.name)),
+};
+
+let dialogCount = 0;
+
+// A command's form, in a dialog: every argument and option from the CLI's definition, the command line it makes,
+// and Run (or, for what needs root, the command to type on the server).
+async function runDialog(path, values = {}) {
+  const info = await commandList();
+  const cmd = info.commands.find(c => c.path === path);
+  if (!cmd) return alert(`osctl ${path} is not available here.`);
+  const id = `d${++dialogCount}`;
+  const lists = {};
+  const fields = [];       // { p, option, get(): string[] | boolean }
+  const datalist = kind => {
+    if (!kind) return null;
+    const listId = `${id}-${kind}`;
+    if (!lists[kind]) {
+      lists[kind] = h("datalist", { id: listId });
+      suggestionSources[kind]().then(names => add(lists[kind], names.map(n => h("option", { value: n })))).catch(() => {});
+    }
+    return listId;
+  };
+
+  function input(p, value) {
+    if (p.choices.length) {
+      const sel = h("select", {}, p.required ? null : h("option", { value: "" }, p.default ? `(default: ${p.default})` : "–"),
+        p.choices.map(c => h("option", { value: c, selected: String(value ?? "") === c }, c)));
+      return sel;
+    }
+    return h("input", {
+      type: p.secret ? "password" : p.kind === "number" ? "number" : "text",
+      value: value ?? "", list: p.secret ? null : datalist(suggestionKind(path, p)),
+      placeholder: p.default ? `default: ${p.default}` : "", autocomplete: p.secret ? "new-password" : "off",
+      oninput: update, onchange: update,
+    });
+  }
+
+  function field(p, option) {
+    const initial = values[p.name];
+    const label = option ? p.name : `<${p.name}>`;
+    let el, get;
+    if (p.kind === "bool") {
+      const box = h("input", { type: "checkbox", checked: !!initial, onchange: update });
+      el = h("label", { class: "check" }, box, h("span", { class: "mono" }, p.name));
+      get = () => box.checked;
+      fields.push({ p, option, get });
+      return h("div", { class: "field" }, el, p.description ? h("div", { class: "help" }, p.description) : null);
+    }
+    if (p.many) {
+      const box = h("div", { class: "many" });
+      const addRow = v => {
+        const row = h("div", { class: "many-row" }, input(p, v),
+          h("button", { type: "button", class: "secondary small", title: "Remove", onclick: () => { row.remove(); update(); } }, "×"));
+        box.append(row);
+      };
+      for (const v of [].concat(initial ?? [])) addRow(v);
+      if (!box.children.length) addRow("");
+      el = h("div", {}, box, h("button", { type: "button", class: "secondary small", onclick: () => { addRow(""); update(); } }, "+ another"));
+      get = () => [...box.querySelectorAll("input, select")].map(i => i.value.trim()).filter(v => v);
+    } else {
+      const i = input(p, initial);
+      el = i;
+      get = () => i.value.trim() ? [i.value.trim()] : [];
+    }
+    fields.push({ p, option, get });
+    return h("div", { class: "field" },
+      h("div", { class: "label" }, h("span", { class: "mono" }, label), p.required ? h("span", { class: "req" }, " required") : null),
+      el, p.description ? h("div", { class: "help" }, p.description) : null);
+  }
+
+  const yes = cmd.options.find(o => o.name === "--yes");
+  const argFields = cmd.arguments.map(p => field(p, false));
+  const optionFields = cmd.options.filter(o => o !== yes).map(p => field(p, true));
+  const dryRun = h("input", { type: "checkbox", onchange: update });
+  const stdin = cmd.input ? h("input", { type: "password", autocomplete: "new-password", oninput: update }) : null;
+  const confirm = cmd.destructive ? h("input", { type: "checkbox", onchange: update }) : null;
+  const preview = h("code", { class: "cmdline" });
+  const status = h("div");
+  const run = h("button", { type: "submit", class: cmd.destructive ? "danger" : "primary" }, cmd.needsRoot ? "Copy" : "Run");
+
+  function args() {
+    const out = path.split(" ");
+    const missing = [];
+    for (const f of fields.filter(f => !f.option)) {
+      const v = f.get();
+      if (!v.length && f.p.required) missing.push(`<${f.p.name}>`);
+      out.push(...v);
+    }
+    for (const f of fields.filter(f => f.option)) {
+      const v = f.get();
+      if (f.p.kind === "bool") { if (v) out.push(f.p.name); continue; }
+      if (!v.length && f.p.required) missing.push(f.p.name);
+      for (const x of v) out.push(f.p.name, x);
+    }
+    if (yes && confirm?.checked) out.push("--yes");
+    if (dryRun.checked) out.push("--dry-run");
+    return { out, missing };
+  }
+
+  function update() {
+    const { out, missing } = args();
+    preview.textContent = commandLine(out, cmd.needsRoot);
+    run.disabled = !cmd.needsRoot && (missing.length > 0 || (confirm && !confirm.checked && !dryRun.checked) || (stdin && !stdin.value && !dryRun.checked));
+    run.title = missing.length ? `Still needed: ${missing.join(", ")}` : "";
+  }
+
+  const dialog = h("dialog", { class: "run" },
+    h("form", {
+      method: "dialog",
+      onsubmit: async e => {
+        e.preventDefault();
+        const { out } = args();
+        if (cmd.needsRoot) {
+          await navigator.clipboard?.writeText(commandLine(out, true)).catch(() => {});
+          fill(status, h("p", { class: "muted" }, "Copied. Run it in a terminal on the server."));
+          return;
+        }
+        run.disabled = true;
+        status.replaceChildren();
+        try {
+          const job = await api("/jobs", { method: "POST", body: JSON.stringify({ args: out.slice(), input: stdin?.value || null, confirmed: !!confirm?.checked || dryRun.checked }) });
+          dialog.close();
+          location.hash = `#/jobs/${enc(job.id)}`;
+        } catch (err) {
+          fill(status, errorBox(err));
+          update();
+        }
+      },
+    },
+      h("h2", {}, "osctl ", path),
+      h("p", { class: "muted" }, cmd.description),
+      cmd.needsRoot ? h("p", { class: "notice" }, "This needs root, which the web service does not have: run it on the server.") : null,
+      argFields.length ? h("div", { class: "fields" }, argFields) : null,
+      optionFields.length ? h("details", { open: optionFields.length <= 4 || cmd.options.some(o => o.required || values[o.name] !== undefined) },
+        h("summary", {}, `Options (${optionFields.length})`), h("div", { class: "fields" }, optionFields)) : null,
+      stdin ? h("div", { class: "field" }, h("div", { class: "label" }, cmd.input), stdin) : null,
+      cmd.changes && !cmd.needsRoot ? h("label", { class: "check" }, dryRun, "Dry run: show what it would do, change nothing") : null,
+      confirm ? h("label", { class: "check danger-text" }, confirm, "Yes: this cannot be undone") : null,
+      h("div", { class: "preview" }, h("span", { class: "muted" }, "Runs: "), preview),
+      status,
+      h("div", { class: "buttons" }, h("button", { type: "button", class: "secondary", onclick: () => dialog.close() }, "Cancel"), run)),
+    Object.values(lists));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  update();
+  dialog.showModal();
+  (dialog.querySelector(".fields input:not([type=checkbox]), .fields select") || run).focus();
+}
+
+// Every command, to run any of them (the same list as 'osctl help --tree').
+async function runPage() {
+  const info = await commandList();
+  const filter = h("input", { type: "search", placeholder: "Find a command", size: 30, oninput: () => render() });
+  const holder = h("div");
+  function render() {
+    const q = filter.value.toLowerCase();
+    const groups = {};
+    for (const c of info.commands)
+      if (!q || c.path.includes(q) || (c.description || "").toLowerCase().includes(q)) (groups[c.path.split(" ")[0]] ||= []).push(c);
+    fill(holder, Object.keys(groups).length ? Object.entries(groups).map(([g, list]) => h("div", { class: "card cmd-group" },
+      h("h2", {}, g),
+      list.map(c => h("div", { class: "cmd" },
+        h("button", { type: "button", class: "link mono", onclick: () => runDialog(c.path) }, c.path),
+        c.needsRoot ? h("span", { class: "badge s-warning" }, "root") : null,
+        c.destructive ? h("span", { class: "badge s-failed" }, "destructive") : null,
+        !c.changes ? h("span", { class: "badge s-stopped" }, "read") : null,
+        h("div", { class: "help" }, c.description))))) : h("p", { class: "muted" }, "Nothing matches."));
+  }
+  show(h("h1", {}, "Run a command"),
+    h("p", { class: "muted" }, "Every osctl command, as a form that shows the command line it runs. Changes run as jobs: ", link("#/jobs", "see them here"), "."),
+    h("div", { class: "toolbar" }, filter), holder);
+  render();
+  filter.focus();
+}
+
+const took = j => {
+  if (!j.ended) return null;
+  const s = Math.round((new Date(j.ended) - new Date(j.started)) / 1000);
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+};
+
+function jobTable(list) {
+  return table([
+    ["Started", j => link(`#/jobs/${enc(j.id)}`, when(j.started))],
+    ["Command", j => h("code", {}, j.commandLine)],
+    ["By", j => j.user],
+    ["State", j => badge(j.state)],
+    ["Took", j => took(j), "num"],
+  ], list, "No jobs yet.");
+}
+
+async function jobsPage() {
+  const list = await api("/jobs");
+  show(h("h1", {}, "Jobs"), actions(h("a", { class: "button", href: "#/run" }, "Run a command")),
+    h("p", { class: "muted" }, "Every change made here, newest first, with its output (kept 30 days)."), jobTable(list));
+  // Running jobs: look again until they end.
+  if (list.some(j => j.state === "running")) {
+    const timer = setTimeout(route, 3000);
+    cleanup.push(() => clearTimeout(timer));
+  }
+}
+
+async function jobPage(id) {
+  const { job, output, next } = await api(`/jobs/${enc(id)}`);
+  const state = h("span");
+  const ended = h("span");
+  const cancel = h("button", { type: "button", class: "danger", onclick: async () => {
+    cancel.disabled = true;
+    await api(`/jobs/${enc(id)}/cancel`, { method: "POST" }).catch(e => alert(e.message));
+  } }, "Cancel");
+  const pre = h("pre", { class: "log job" });
+  const setJob = j => {
+    fill(state, badge(j.state), j.exit !== null && j.exit !== undefined ? h("span", { class: "muted" }, ` exit ${j.exit}`) : null);
+    ended.textContent = j.ended ? `${when(j.ended)} (${took(j)})` : "–";
+    cancel.hidden = j.state !== "running";
+  };
+  const append = text => {
+    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    pre.append(text);
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  };
+  setJob(job);
+  pre.append(output);
+  show(h("div", { class: "toolbar" }, h("button", { type: "button", class: "link", onclick: () => history.back() }, "← Back"), link("#/jobs", "All jobs")),
+    h("h1", {}, h("code", {}, job.commandLine)),
+    h("div", { class: "card" }, kv([["State", state], ["Started", `${when(job.started)} by ${job.user}`], ["Ended", ended],
+      ["Touches", job.targets.length ? job.targets.join(", ") : "nothing (it only reads)"]]), cancel),
+    h("h2", {}, "Output"), pre);
+  pre.scrollTop = pre.scrollHeight;
+  if (job.state === "running") {
+    const source = new EventSource(`api/jobs/${enc(id)}/events?from=${next}`);
+    cleanup.push(() => source.close());
+    source.onmessage = e => {
+      const d = JSON.parse(e.data);
+      if (d.text) append(d.text);
+      setJob(d.job);
+      if (d.job.state !== "running") source.close();
+    };
+  }
 }
 
 // ---------------------------------------------------------------- start

@@ -9,11 +9,12 @@ backups and scheduled restarts, Robust grids of your own; later a stats web page
 source is at `../MIOS` in the SpatialAudioServer reference tree (ideas only).
 
 ## Where we are
-- Phase 7 under way: the add-on catalog (#12) and .NET 8/10 builds (#20) released; `osctl web` read-only (#13) in
-  `src/Osctl/Web/` (WebServer, WebApi = reads run the CLI in-process with `--json`, WebUsers, LogFiles, embedded
-  `wwwroot/`: plain JS, no library), `Cli/WebCommands.cs`, `packaging/linux/osctl-web.service`; tests
-  `Osctl.Tests/Web/` (TestServer). Pages checked in headless Chrome over CDP (a node script driving
-  `google-chrome --remote-debugging-port`). Next: #14 (actions as jobs).
+- Phase 7 under way: the add-on catalog (#12), .NET 8/10 builds (#20) and `osctl web` read-only (#13) released (0.5.0).
+  `src/Osctl/Web/`: WebServer, WebApi (reads run the CLI in-process with `--json`; jobs API), WebUsers, LogFiles,
+  WebCommandCatalog (forms' schema from the CLI's command tree), WebJobs (#14: commands as jobs, live output,
+  one at a time per instance/build), embedded `wwwroot/` (plain JS, no library); `Cli/WebCommands.cs`,
+  `packaging/linux/osctl-web.service`; tests `Osctl.Tests/Web/` (TestServer). Pages checked in headless Chrome over
+  CDP (a node script driving `google-chrome --remote-debugging-port`). Next: #15 (wizards).
 - Phase 7 (web UI, add-on catalog, stats) planned 2026-12-11: PLAN.md "Web UI, add-on catalog and
   stats"; work tracked in GitHub issues #12–#17 (`gh issue list -R JakDaniels/opensimtools`, labels `catalog`,
   `web-ui`), in that order. Admins only for now (users/roles maybe later); LAN or behind Caddy; browser console last.
