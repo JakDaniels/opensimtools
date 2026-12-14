@@ -5,6 +5,11 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- `osctl web` runs commands too: a form for every command (with the command line it runs), action buttons on each page, adding and moving regions on the map, and jobs with live output, kept 30 days, one at a time per instance or build.
+- `build update` no longer leaves MSBuild worker processes running for 15 minutes after a build.
+
+## 0.5.0 (2026-12-11)
+
 - osctl: `osctl web`, a web interface for the machine's admins (`osctl-web.service`, localhost:8180 by default; set a
   password with `sudo osctl web set-password`). It shows instances, regions on a map, grids, builds, the add-on
   catalog, config sets, backups, schedules, visitors and `doctor`, plus each instance's configuration (where every

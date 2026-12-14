@@ -90,6 +90,91 @@ internal static class WebApi
         });
     }
 
+    internal sealed record JobRequest(string[]? Args, string? Input, bool Confirmed);
+
+    /// <summary>Jobs (#14): run any command the web offers, follow its output, look at earlier ones.</summary>
+    public static void MapJobs(RouteGroupBuilder api)
+    {
+        api.MapGet("/commands", (WebServerOptions options) => Results.Json(new
+        {
+            commands = WebCommandCatalog.All(options.Settings),
+            supervisor = options.Settings.Supervisor.Mode.ToString().ToLowerInvariant(),
+            root = Environment.IsPrivilegedProcess,
+        }, WebServer.Json));
+
+        api.MapGet("/jobs", (WebJobs jobs) => Results.Json(jobs.List().Select(View), WebServer.Json));
+
+        api.MapGet("/jobs/{id}", async (string id, WebJobs jobs, HttpContext context) =>
+            await jobs.ReadAsync(id, 0, TimeSpan.Zero, context.RequestAborted) is { } read
+                ? Results.Json(new { job = View(read.Record), output = read.Text, next = read.Next }, WebServer.Json)
+                : Results.Json(new { error = $"There is no job '{id}'" }, WebServer.Json, statusCode: StatusCodes.Status404NotFound));
+
+        // Live output: server-sent events, each {text, next, job}; the last one has the job ended.
+        api.MapGet("/jobs/{id}/events", async (string id, HttpContext context, WebJobs jobs) =>
+        {
+            var position = long.TryParse(context.Request.Query["from"], out var from) ? from : 0;
+            var ct = context.RequestAborted;
+            if (jobs.Find(id) is null)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                await context.Response.WriteAsJsonAsync(new { error = $"There is no job '{id}'" }, WebServer.Json);
+                return;
+            }
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    if (await jobs.ReadAsync(id, position, TimeSpan.FromSeconds(15), ct) is not { } read)
+                        return;
+                    position = read.Next;
+                    var data = JsonSerializer.Serialize(new { text = read.Text, next = read.Next, job = View(read.Record) }, WebServer.Json);
+                    await context.Response.WriteAsync($"data: {data}\n\n", ct);
+                    await context.Response.Body.FlushAsync(ct);
+                    if (read.Record.State != JobRecord.Running)
+                        return;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        api.MapPost("/jobs", async (HttpContext context, WebJobs jobs) =>
+        {
+            JobRequest? request;
+            try
+            {
+                request = await context.Request.ReadFromJsonAsync<JobRequest>(WebServer.Json);
+            }
+            catch (JsonException)
+            {
+                return Results.Json(new { error = "Expected JSON: {\"args\": [...], \"confirmed\": …}" }, WebServer.Json, statusCode: StatusCodes.Status400BadRequest);
+            }
+            try
+            {
+                var record = jobs.Start(context.User.Identity?.Name ?? "?", request?.Args ?? [], request?.Input, request?.Confirmed == true);
+                return Results.Json(View(record), WebServer.Json, statusCode: StatusCodes.Status202Accepted);
+            }
+            catch (JobRefused e)
+            {
+                return Results.Json(new { error = e.Message }, WebServer.Json,
+                    statusCode: e.Busy ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest);
+            }
+        });
+
+        api.MapPost("/jobs/{id}/cancel", (string id, WebJobs jobs) => jobs.Cancel(id)
+            ? Results.NoContent()
+            : Results.Json(new { error = $"Job '{id}' is not running" }, WebServer.Json, statusCode: StatusCodes.Status409Conflict));
+    }
+
+    private static object View(JobRecord r) => new
+    {
+        r.Id, r.User, r.Command, r.Args, r.CommandLine, r.Targets, r.State, r.Started, r.Ended, r.Exit,
+    };
+
     private static string[] Since(HttpRequest r) =>
         r.Query["since"].FirstOrDefault() is { Length: > 0 and <= 40 } since && !since.StartsWith('-') ? ["--since", since] : [];
 

@@ -526,7 +526,17 @@ leading `-`, no `/`), so none can be taken for an option.
 **Jobs.** Every change is a job: it runs one command (or a wizard's sequence), its output is streamed to the
 browser live (server-sent events) and kept (`/var/lib/osctl/web/jobs/`, pruned after a while), so a long build,
 start or backup can be left and looked at later. One job at a time per instance or build; jobs on different ones
-run side by side. Jobs record who started them.
+run side by side. Jobs record who started them. As built (#14): `Web/WebJobs.cs` runs `CliApp.RunAsync` in-process with
+the job's writer as stdout and stderr (and an empty stdin, or the secret a form asked for); records
+`<id>.json` + output `<id>.log` (newest 500, 30 days), jobs left running by a stopped service marked
+`interrupted`. What a job touches comes from its parsed arguments (`instance:NAME`, `build:NAME`, `instance:*` for
+commands on all instances and for grid commands, `osctl` for the catalog and global settings); a second job on the
+same thing is refused (409), not queued. The forms come from `GET /api/commands` (`Web/WebCommandCatalog.cs`: the
+CLI's command tree, less `web`, `run`, `run-stop`, `console`, `help`, `init`; value lists the CLI checks by hand are
+listed there). Refused from the web: `--root` and `@file` arguments; commands needing root (`db init`; under the
+system supervisor `units install`, `enable`, `disable`, `schedule …`), for which the form shows the `sudo` line;
+destructive commands (a `--yes` option, or delete/remove/prune/restore) unless confirmed. `*password` option values
+are masked in records. `build update` sets `MSBUILDDISABLENODEREUSE=1` so no MSBuild nodes outlive a build.
 
 **Security.** The UI can run code (builds run git and compile any repository; the console, when it comes, runs any
 OpenSim command), so a login is required from the first version: an admin password set with

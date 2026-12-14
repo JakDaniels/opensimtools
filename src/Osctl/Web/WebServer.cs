@@ -78,6 +78,7 @@ public static class WebServer
         services.AddSingleton(options);
         services.AddSingleton(new WebUsers(options.Paths));
         services.AddSingleton(new LoginThrottle(options.Time));
+        services.AddSingleton(sp => new WebJobs(options, sp.GetRequiredService<ILoggerFactory>().CreateLogger("Osctl.Web.Jobs")));
         // The session cookie's keys: kept with osctl's data (group opensim, as the rest of it), so logins survive a
         // restart of the service, and a run by hand ('osctl web' as a group member) shares them.
         var keysDir = Path.Combine(options.Paths.Lib, "web", "keys");
@@ -138,8 +139,13 @@ public static class WebServer
         app.UseAuthentication();
         app.UseAuthorization();
 
+        var jobs = app.Services.GetRequiredService<WebJobs>();
+        app.Lifetime.ApplicationStopping.Register(jobs.CancelAll);
+
         MapSession(app);
-        WebApi.Map(app.MapGroup("/api").RequireAuthorization());
+        var api = app.MapGroup("/api").RequireAuthorization();
+        WebApi.Map(api);
+        WebApi.MapJobs(api);
         app.MapGet("/{**path}", ServeStatic);
         return app;
     }
