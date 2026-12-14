@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.7.0 (2026-12-14)
+
 - `osctl web` has wizards: a grid of your own, a standalone, a region on OSGrid, a build with add-ons, an add-on's settings for an instance, and adding a trusted repository to the catalog. Each checks its inputs, shows the commands, then runs them as one job that stops at the first failure.
 - The catalog's os-webrtc-sas entry also needs `[WebRtcVoice] SpatialVoiceService` and `NonSpatialVoiceService`, without which OpenSim does not use SpatialAudioServer.
 
