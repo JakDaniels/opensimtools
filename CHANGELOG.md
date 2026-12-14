@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.6.0 (2026-12-14)
+
 - `osctl web` runs commands too: a form for every command (with the command line it runs), action buttons on each page, adding and moving regions on the map, and jobs with live output, kept 30 days, one at a time per instance or build.
 - `build update` no longer leaves MSBuild worker processes running for 15 minutes after a build.
 
