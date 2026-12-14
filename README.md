@@ -753,6 +753,12 @@ commands for you.
 - **Changes:** buttons on each page (Start, Stop, Back up now, Add a region, Update, …) open the command's form.
   **Run** lists every command. Each form is made from the command's own definition and shows the command line it
   will run, so the web interface also teaches the CLI. "Dry run" adds `--dry-run`.
+- **Wizards:** step by step, for the common set-ups: a grid of your own with a welcome region and its owner's
+  avatar; a standalone with a region; a region on OSGrid (or another grid's config set); a build with add-ons ticked
+  from the catalog, then built; an add-on's settings for an instance (from the add-on's own example file, with its
+  comments as help, current values filled in); and adding a repository you trust to the add-on catalog. Each one
+  checks what you typed, shows the commands it will run, then runs them as one job. If a step fails, the job stops
+  there and says which steps were done and which were not. An instance's page links to its add-on settings.
 - **Jobs:** every command you run is a job. Its output appears live, and stays under `/var/lib/osctl/web/jobs/`
   for 30 days, with who ran it. Leaving the page doesn't stop it; **Jobs** lists them, and a running job can be
   cancelled. Only one job at a time can work on an instance or a build; a second is refused until the first ends.

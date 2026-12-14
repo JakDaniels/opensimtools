@@ -20,7 +20,9 @@ public sealed record JobRecord(
     string State,
     DateTimeOffset Started,
     DateTimeOffset? Ended = null,
-    int? Exit = null)
+    int? Exit = null,
+    string? Title = null,
+    IReadOnlyList<JobStep>? Steps = null)
 {
     public const string Running = "running";
     public const string Succeeded = "succeeded";
@@ -29,10 +31,22 @@ public sealed record JobRecord(
     public const string Interrupted = "interrupted";
 
     /// <summary>The command as typed at a shell (secret values masked).</summary>
-    public string CommandLine => "osctl " + string.Join(' ', Args.Select(Quote));
+    public string CommandLine => Steps is { Count: > 1 } ? string.Join(" && ", Steps.Select(s => s.CommandLine)) : Line(Args);
+
+    internal static string Line(IReadOnlyList<string> args) => "osctl " + string.Join(' ', args.Select(Quote));
 
     private static string Quote(string arg) =>
         arg.Length > 0 && arg.All(c => char.IsLetterOrDigit(c) || "-_.,:/=@+%".Contains(c)) ? arg : $"'{arg.Replace("'", "'\\''")}'";
+}
+
+/// <summary>One step of a job of several (a wizard's): its command (secrets masked) and how it went.</summary>
+public sealed record JobStep(IReadOnlyList<string> Args, string State, int? Exit = null)
+{
+    public const string Pending = "pending";
+    public const string Running = "running";
+    public const string Skipped = "skipped";
+
+    public string CommandLine => JobRecord.Line(Args);
 }
 
 /// <summary>Why a job cannot start: a bad request (400), or something it would touch is busy (409).</summary>
@@ -82,32 +96,20 @@ public sealed class WebJobs
     private string LogFile(string id) => Path.Combine(dir, id + ".log");
 
     /// <summary>Starts a job, or says why not. <paramref name="input"/>: what the command reads on stdin (a secret).</summary>
-    public JobRecord Start(string user, IReadOnlyList<string> args, string? input, bool confirmed)
+    public JobRecord Start(string user, IReadOnlyList<string> args, string? input, bool confirmed) =>
+        Start(user, [args], input, confirmed, null);
+
+    /// <summary>
+    /// Starts a job of one or more steps (a wizard's), run in order until one fails; or says why not. Every step is
+    /// checked first, so a mistake in the last step stops the job before the first runs.
+    /// </summary>
+    public JobRecord Start(string user, IReadOnlyList<IReadOnlyList<string>> steps, string? input, bool confirmed, string? title)
     {
-        if (args.Count == 0)
-            throw new JobRefused("No command given");
-        foreach (var arg in args)
-        {
-            if (arg.Length > 4096 || arg.Any(c => c == '\0'))
-                throw new JobRefused("An argument is too long or has a NUL in it");
-            // --root would reach outside this machine's osctl; '@file' would be read as a response file.
-            if (arg == "--root" || arg.StartsWith("--root=", StringComparison.Ordinal) || arg.StartsWith('@'))
-                throw new JobRefused($"'{arg}' cannot be given from the web interface");
-        }
-
-        var parse = CliApp.Build(CliEnvironment.Console()).Parse([.. args]);
-        var path = PathOf(parse.CommandResult);
-        var command = WebCommandCatalog.Find(options.Settings, path)
-            ?? throw new JobRefused(path.Length == 0 ? "No command given" : $"'osctl {path}' cannot be run from the web interface");
-        if (parse.Errors.Count > 0)
-            throw new JobRefused(string.Join("; ", parse.Errors.Select(e => e.Message)));
-        if (command.NeedsRoot)
-            throw new JobRefused($"'osctl {path}' needs root: run it on the server as 'sudo osctl {string.Join(' ', args)}'");
-        if (command.Destructive && !confirmed)
-            throw new JobRefused($"'osctl {path}' changes or removes things that cannot be put back: confirm it first");
-
-        var targets = command.Changes ? Targets(path, parse) : [];
-        var shown = Mask(args);
+        var checkedSteps = Check(steps, confirmed);
+        if (checkedSteps.FirstOrDefault(c => c.Error is not null) is { } bad)
+            throw new JobRefused(steps.Count > 1 ? $"Step {checkedSteps.IndexOf(bad) + 1}: {bad.Error}" : bad.Error!);
+        var targets = checkedSteps.SelectMany(c => c.Targets).Distinct().ToList();
+        var multi = steps.Count > 1;
         lock (gate)
         {
             foreach (var other in running.Values)
@@ -115,41 +117,125 @@ public sealed class WebJobs
                 var clash = targets.FirstOrDefault(t => other.Record.Targets.Any(o => Clash(t, o)));
                 if (clash is not null)
                     throw new JobRefused(
-                        $"{Describe(clash)} is busy with job {other.Record.Id} ({other.Record.CommandLine}, started by {other.Record.User}): wait for it to end",
+                        $"{Describe(clash)} is busy with job {other.Record.Id} ({other.Record.Title ?? other.Record.CommandLine}, started by {other.Record.User}): wait for it to end",
                         busy: true);
             }
-            var record = new JobRecord(NewId(), user, path, shown, targets, JobRecord.Running, options.Time.GetUtcNow());
+            var record = new JobRecord(NewId(), user, multi ? "wizard" : checkedSteps[0].Path, Mask(steps[0]), targets,
+                JobRecord.Running, options.Time.GetUtcNow(), Title: title,
+                Steps: multi ? [.. steps.Select(a => new JobStep(Mask(a), JobStep.Pending))] : null);
             var job = new RunningJob(record, LogFile(record.Id));
             running[record.Id] = job;
             Save(record);
-            logger.LogInformation("Job {Id} by {User}: {Command}", record.Id, user, record.CommandLine);
-            _ = Task.Run(() => RunAsync(job, args, input));
+            logger.LogInformation("Job {Id} by {User}: {Command}", record.Id, user,
+                multi ? $"{title ?? "steps"}: {string.Join(" ; ", record.Steps!.Select(x => x.CommandLine))}" : record.CommandLine);
+            _ = Task.Run(() => RunAsync(job, steps, input));
             return record;
         }
     }
 
-    private async Task RunAsync(RunningJob job, IReadOnlyList<string> args, string? input)
+    /// <summary>A step as checked: the command it runs, what it touches, or why it cannot run.</summary>
+    public sealed record CheckedStep(string Path, IReadOnlyList<string> Targets, string? Error);
+
+    /// <summary>Checks steps as <see cref="Start(string, IReadOnlyList{IReadOnlyList{string}}, string?, bool, string?)"/> would, without running anything.</summary>
+    public List<CheckedStep> Check(IReadOnlyList<IReadOnlyList<string>> steps, bool confirmed)
     {
-        int exit;
-        try
+        if (steps.Count == 0)
+            return [new CheckedStep("", [], "No command given")];
+        if (steps.Count > 50)
+            return [new CheckedStep("", [], "Too many steps")];
+        return [.. steps.Select(args => CheckOne(args, confirmed))];
+    }
+
+    private CheckedStep CheckOne(IReadOnlyList<string> args, bool confirmed)
+    {
+        if (args.Count == 0)
+            return new("", [], "No command given");
+        foreach (var arg in args)
         {
-            var env = options.Environment(job.Writer, job.Writer) with { Input = new StringReader(input ?? "") };
-            exit = await CliApp.RunAsync([.. args, "--root", options.Paths.Root], env, job.Cancel.Token);
+            if (arg.Length > 4096 || arg.Any(c => c == '\0'))
+                return new("", [], "An argument is too long or has a NUL in it");
+            // --root would reach outside this machine's osctl; '@file' would be read as a response file.
+            if (arg == "--root" || arg.StartsWith("--root=", StringComparison.Ordinal) || arg.StartsWith('@'))
+                return new("", [], $"'{arg}' cannot be given from the web interface");
         }
-        catch (OperationCanceledException)
+        var parse = CliApp.Build(CliEnvironment.Console()).Parse([.. args]);
+        var path = PathOf(parse.CommandResult);
+        var command = WebCommandCatalog.Find(options.Settings, path);
+        if (command is null)
+            return new(path, [], path.Length == 0 ? "No command given" : $"'osctl {path}' cannot be run from the web interface");
+        if (parse.Errors.Count > 0)
+            return new(path, [], string.Join("; ", parse.Errors.Select(e => e.Message)));
+        if (command.NeedsRoot)
+            return new(path, [], $"'osctl {path}' needs root: run it on the server as 'sudo osctl {string.Join(' ', args)}'");
+        if (command.Destructive && !confirmed)
+            return new(path, [], $"'osctl {path}' changes or removes things that cannot be put back: confirm it first");
+        return new(path, command.Changes ? Targets(path, parse) : [], null);
+    }
+
+    private async Task RunAsync(RunningJob job, IReadOnlyList<IReadOnlyList<string>> steps, string? input)
+    {
+        var exit = 0;
+        var multi = steps.Count > 1;
+        var stepStates = job.Record.Steps?.ToList();
+        var failedAt = -1;
+        for (var i = 0; i < steps.Count; i++)
         {
-            exit = -1;
-        }
-        catch (Exception e)
-        {
-            job.Writer.WriteLine($"osctl: unexpected error: {e.Message}");
-            logger.LogError(e, "Job {Id} failed", job.Record.Id);
-            exit = CliApp.ExitError;
+            if (multi)
+            {
+                stepStates![i] = stepStates[i] with { State = JobStep.Running };
+                job.Update(job.Record with { Steps = [.. stepStates] });
+                job.Writer.WriteLine($"{(i > 0 ? "\n" : "")}==> Step {i + 1} of {steps.Count}: {stepStates[i].CommandLine}");
+            }
+            try
+            {
+                var env = options.Environment(job.Writer, job.Writer) with { Input = new StringReader(input ?? "") };
+                exit = await CliApp.RunAsync([.. steps[i], "--root", options.Paths.Root], env, job.Cancel.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                exit = -1;
+            }
+            catch (Exception e)
+            {
+                job.Writer.WriteLine($"osctl: unexpected error: {e.Message}");
+                logger.LogError(e, "Job {Id} failed", job.Record.Id);
+                exit = CliApp.ExitError;
+            }
+            if (job.Cancel.IsCancellationRequested && exit == 0)
+                exit = -1;
+            if (multi)
+            {
+                stepStates![i] = stepStates[i] with
+                {
+                    State = job.Cancel.IsCancellationRequested ? JobRecord.Cancelled : exit == 0 ? JobRecord.Succeeded : JobRecord.Failed,
+                    Exit = exit,
+                };
+                job.Update(job.Record with { Steps = [.. stepStates] });
+            }
+            if (exit != 0)
+            {
+                failedAt = i;
+                break;
+            }
         }
         var state = job.Cancel.IsCancellationRequested ? JobRecord.Cancelled : exit == 0 ? JobRecord.Succeeded : JobRecord.Failed;
         if (state == JobRecord.Cancelled)
             job.Writer.WriteLine("(cancelled)");
-        var record = job.Record with { State = state, Ended = options.Time.GetUtcNow(), Exit = exit };
+        if (multi && failedAt >= 0)
+        {
+            for (var i = failedAt + 1; i < steps.Count; i++)
+                stepStates![i] = stepStates[i] with { State = JobStep.Skipped };
+            job.Writer.WriteLine();
+            job.Writer.WriteLine($"==> Stopped at step {failedAt + 1} of {steps.Count}.");
+            job.Writer.WriteLine(failedAt == 0 ? "Nothing was done." : $"Done: {string.Join("; ", stepStates!.Take(failedAt).Select(x => x.CommandLine))}");
+            job.Writer.WriteLine($"Not done: {string.Join("; ", stepStates!.Skip(failedAt).Select(x => x.CommandLine))}");
+        }
+        else if (multi)
+        {
+            job.Writer.WriteLine();
+            job.Writer.WriteLine($"==> All {steps.Count} steps done.");
+        }
+        var record = job.Record with { State = state, Ended = options.Time.GetUtcNow(), Exit = exit, Steps = stepStates };
         lock (gate)
         {
             Save(record);
@@ -332,10 +418,12 @@ public sealed class WebJobs
                     Add("instance", options.GetValueOrDefault("--instance") ?? []);
                     break;
                 }
-                foreach (var region in values.GetValueOrDefault("region") ?? [])
-                    if (InstanceOf(region) is { } owner)
-                        targets.Add($"instance:{owner}");
-                Add("instance", options.GetValueOrDefault("--instance") ?? []);
+                var given = options.GetValueOrDefault("--instance") ?? [];
+                Add("instance", given);
+                // A region named without --instance locks its instance; one that does not exist yet, itself.
+                if (given.Count == 0)
+                    foreach (var region in values.GetValueOrDefault("region") ?? [])
+                        targets.Add(InstanceOf(region) is { } owner ? $"instance:{owner}" : $"region:{region}");
                 Add("instance", options.GetValueOrDefault("--to") ?? []);
                 break;
             default:
@@ -387,6 +475,7 @@ public sealed class WebJobs
         ("build", "*") => "Every build",
         ("instance", var n) => $"Instance '{n}'",
         ("build", var n) => $"Build '{n}'",
+        ("region", var n) => $"Region '{n}'",
         _ => "osctl's settings",
     };
 
@@ -422,6 +511,19 @@ public sealed class WebJobs
                     text.Remove(0, cut);
                     dropped += cut;
                 }
+                wake = changed;
+                changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            wake.TrySetResult();
+        }
+
+        /// <summary>A new state while it runs (a step started or ended): readers waiting are told.</summary>
+        public void Update(JobRecord record)
+        {
+            TaskCompletionSource wake;
+            lock (gate)
+            {
+                Record = record;
                 wake = changed;
                 changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             }

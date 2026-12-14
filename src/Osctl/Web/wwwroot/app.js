@@ -147,6 +147,8 @@ const pages = [
   [/^\/visitors$/, visitors],
   [/^\/doctor$/, doctor],
   [/^\/run$/, runPage],
+  [/^\/wizards$/, wizardsPage],
+  [/^\/wizards\/([\w-]+)$/, wizardPage],
   [/^\/jobs$/, jobsPage],
   [/^\/jobs\/([^/]+)$/, jobPage],
 ];
@@ -180,6 +182,7 @@ async function dashboard() {
   const regionCount = list.reduce((n, i) => n + (i.regions?.length || 0), 0);
   show(
     h("h1", {}, "Dashboard"),
+    !list.length ? h("p", { class: "notice" }, "Nothing here yet. The ", link("#/wizards", "wizards"), " set up a build, a standalone, a grid of your own or a region on OSGrid, step by step.") : null,
     h("div", { class: "grid" },
       h("div", { class: "card" }, h("div", { class: "stat" }, `${running} / ${list.length}`), h("div", { class: "muted" }, "instances running")),
       h("div", { class: "card" }, h("div", { class: "stat" }, regionCount), h("div", { class: "muted" }, link("#/regions", "regions"), " in ", link("#/map", "the map"))),
@@ -226,7 +229,9 @@ async function instance(name, tab = "overview") {
     actions(act("Start", "start", one, "primary"), act("Stop", "stop", one), act("Restart", "restart", one),
       act("Console command", "cmd", { instance: name }), act("Back up now", "backup create", one),
       act("Add a region", "region add", { "--instance": name }), act("Create an avatar", "user create", { instance: name }),
-      act("Change build", "instance set-build", { name }), act("Delete", "instance delete", { name }, "danger")),
+      act("Change build", "instance set-build", { name }),
+      h("a", { class: "button secondary", href: `#/wizards/addon-settings?instance=${enc(name)}` }, "Configure an add-on"),
+      act("Delete", "instance delete", { name }, "danger")),
     tabs([[base, "Overview"], [`${base}/config`, "Configuration"], [`${base}/logs`, "Logs"], [`${base}/backups`, "Backups"]],
       tab === "overview" ? base : `${base}/${tab}`),
   ];
@@ -427,6 +432,7 @@ async function addon(name) {
   const a = await api(`/addons/${enc(name)}`);
   show(h("h1", {}, a.name),
     actions(act("Add to a build", "build addon add", { addon: a.name }, "primary"),
+      h("a", { class: "button secondary", href: `#/wizards/addon-settings?addon=${enc(a.name)}` }, "Configure for an instance"),
       a.source !== "shipped" ? act("Remove from the catalog", "addon remove", { name: a.name }, "danger") : null),
     h("div", { class: "card" }, kv([
     ["Description", a.description], ["Repository", h("code", {}, a.repository)], ["Ref", a.ref], ["Patches", a.patches],
@@ -833,7 +839,7 @@ const took = j => {
 function jobTable(list) {
   return table([
     ["Started", j => link(`#/jobs/${enc(j.id)}`, when(j.started))],
-    ["Command", j => h("code", {}, j.commandLine)],
+    ["Command", j => j.title ? [j.title, h("div", { class: "help" }, `${j.steps?.length ?? 1} steps`)] : h("code", {}, j.commandLine)],
     ["By", j => j.user],
     ["State", j => badge(j.state)],
     ["Took", j => took(j), "num"],
@@ -860,7 +866,9 @@ async function jobPage(id) {
     await api(`/jobs/${enc(id)}/cancel`, { method: "POST" }).catch(e => alert(e.message));
   } }, "Cancel");
   const pre = h("pre", { class: "log job" });
+  const stepList = h("ol", { class: "steps" });
   const setJob = j => {
+    if (j.steps) fill(stepList, j.steps.map(x => h("li", {}, badge(x.state), " ", h("code", {}, x.commandLine))));
     fill(state, badge(j.state), j.exit !== null && j.exit !== undefined ? h("span", { class: "muted" }, ` exit ${j.exit}`) : null);
     ended.textContent = j.ended ? `${when(j.ended)} (${took(j)})` : "–";
     cancel.hidden = j.state !== "running";
@@ -873,9 +881,10 @@ async function jobPage(id) {
   setJob(job);
   pre.append(output);
   show(h("div", { class: "toolbar" }, h("button", { type: "button", class: "link", onclick: () => history.back() }, "← Back"), link("#/jobs", "All jobs")),
-    h("h1", {}, h("code", {}, job.commandLine)),
+    h("h1", {}, job.title || h("code", {}, job.commandLine)),
     h("div", { class: "card" }, kv([["State", state], ["Started", `${when(job.started)} by ${job.user}`], ["Ended", ended],
       ["Touches", job.targets.length ? job.targets.join(", ") : "nothing (it only reads)"]]), cancel),
+    job.steps ? [h("h2", {}, "Steps"), stepList] : null,
     h("h2", {}, "Output"), pre);
   pre.scrollTop = pre.scrollHeight;
   if (job.state === "running") {
@@ -888,6 +897,399 @@ async function jobPage(id) {
       if (d.job.state !== "running") source.close();
     };
   }
+}
+
+// ---------------------------------------------------------------- wizards (#15)
+
+// A wizard: inputs first, checked here and by the server (every step's command), then the steps it will run, then
+// one job that runs them in order and stops at the first that fails.
+const wizards = [
+  ["grid", "A grid of your own", "Robust services, a simulator with a welcome region, and its owner's avatar.", gridWizard],
+  ["standalone", "A standalone", "An OpenSim instance that is its own grid, with a region.", standaloneWizard],
+  ["grid-region", "A region on OSGrid", "A simulator connected to OSGrid (or another grid's config set), with a region.", gridRegionWizard],
+  ["build", "A build", "OpenSim from git, with add-ons from the catalog; then built.", buildWizard],
+  ["addon-settings", "Configure an add-on", "The settings an add-on needs for an instance, e.g. SpatialAudioServer voice.", addonSettingsWizard],
+  ["addon-repo", "Add an add-on to the catalog", "A repository you trust, so builds can add it by name.", addonRepoWizard],
+];
+
+async function wizardsPage() {
+  show(h("h1", {}, "Wizards"),
+    h("p", { class: "muted" }, "Step by step: fill in what is asked, check, then run. Each wizard runs osctl's own commands, and shows them first."),
+    h("div", { class: "grid" }, wizards.map(([key, title, text]) =>
+      h("a", { class: "card wizard-card", href: `#/wizards/${key}` }, h("h2", {}, title), h("p", { class: "muted" }, text)))));
+}
+
+async function wizardPage(key) {
+  const w = wizards.find(x => x[0] === key);
+  if (!w) return show(h("h1", {}, "Not found"));
+  return w[3](w[1]);
+}
+
+const nameOk = v => /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(v) ? null : "letters, digits, _ and - (up to 32), starting with a letter or digit";
+const avatarOk = v => /^\S+ \S+$/.test(v.trim()) ? null : "an avatar name is two words: \"First Last\"";
+const locationOk = v => /^\d{1,7},\d{1,7}$/.test(v.trim()) ? null : "x,y in grid squares, e.g. 1000,1000";
+const notIn = (list, what) => v => list.includes(v) ? `there is already ${what} called '${v}'` : null;
+
+// One input of a wizard. Returns { el, get(), set(), check() }.
+function wizField({ label, help, type = "text", value = "", choices, required, check, placeholder, list }) {
+  let input;
+  if (type === "select") {
+    input = h("select", {}, choices.map(c => Array.isArray(c) ? h("option", { value: c[0], selected: c[0] === value }, c[1]) : h("option", { value: c, selected: c === value }, c)));
+  } else if (type === "checkbox") {
+    input = h("input", { type: "checkbox", checked: !!value });
+  } else if (type === "checklist") {
+    const boxes = choices.map(c => {
+      const [v, text, note] = Array.isArray(c) ? c : [c, c];
+      const box = h("input", { type: "checkbox", value: v, checked: (value || []).includes(v) });
+      return h("label", { class: "check" }, box, text, note ? h("span", { class: "help" }, ` ${note}`) : null);
+    });
+    input = h("div", { class: "checklist" }, boxes.length ? boxes : h("span", { class: "muted" }, "None to choose from."));
+  } else {
+    input = h("input", { type, value, placeholder: placeholder || "", autocomplete: type === "password" ? "new-password" : "off" });
+    if (list) {
+      const id = `wl-${Math.random().toString(36).slice(2)}`;
+      input.setAttribute("list", id);
+      input._list = h("datalist", { id }, list.map(o => h("option", { value: o })));
+    }
+  }
+  const error = h("div", { class: "field-error" });
+  const get = () => type === "checkbox" ? input.checked
+    : type === "checklist" ? [...input.querySelectorAll("input:checked")].map(b => b.value)
+      : input.value.trim();
+  const el = type === "checkbox"
+    ? h("div", { class: "field" }, h("label", { class: "check" }, input, label), help ? h("div", { class: "help" }, help) : null, error)
+    : h("div", { class: "field" }, h("div", { class: "label" }, label, required ? h("span", { class: "req" }, " required") : null),
+      input, input._list || null, help ? h("div", { class: "help" }, help) : null, error);
+  return {
+    el, input, get,
+    set: v => { if (type === "checkbox") input.checked = !!v; else input.value = v; },
+    check() {
+      const v = get();
+      const msg = required && (v === "" || (Array.isArray(v) && !v.length)) ? "needed" : v !== "" && check ? check(v) : null;
+      error.textContent = msg ? `${label}: ${msg}` : "";
+      return msg ? `${label}: ${msg}` : null;
+    },
+  };
+}
+
+// The wizard's frame: its fields, Check (here, then the server checks every step), the plan, Run.
+function wizardFrame(title, intro, groups, plan) {
+  const fields = groups.flatMap(g => Object.values(g.fields));
+  const planBox = h("div");
+  const status = h("div");
+  const run = h("button", { type: "button", class: "primary", disabled: true }, "Run");
+  let steps = null, confirmed = false;
+  const all = () => Object.assign({}, ...groups.map(g => Object.fromEntries(Object.entries(g.fields).map(([k, f]) => [k, f.get()]))));
+  const invalidate = () => { steps = null; run.disabled = true; planBox.replaceChildren(); status.replaceChildren(); };
+  for (const f of fields) { f.input.addEventListener("input", invalidate); f.input.addEventListener("change", invalidate); }
+  async function check() {
+    invalidate();
+    const problems = fields.map(f => f.check()).filter(x => x);
+    let p = null;
+    if (!problems.length) {
+      try { p = plan(all()); } catch (e) { problems.push(e.message || String(e)); }
+    }
+    if (problems.length) return fill(status, h("div", { class: "error" }, problems.join("\n")));
+    const result = await api("/jobs/check", { method: "POST", body: JSON.stringify({ steps: p.steps, confirmed: !!p.confirmed }) });
+    fill(planBox, h("h2", {}, "What it will run"),
+      h("ol", { class: "steps" }, p.steps.map((args, i) => {
+        const err = result.steps[i].error;
+        return h("li", { class: err ? "bad" : null }, h("code", {}, commandLine(args)), err ? h("div", { class: "error" }, err) : null);
+      })),
+      (p.notes || []).map(n => h("p", { class: "notice" }, n)));
+    if (!result.ok) return fill(status, h("div", { class: "error" }, "Fix the steps marked above first."));
+    steps = p.steps;
+    confirmed = !!p.confirmed;
+    run.disabled = false;
+    run.focus();
+  }
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    try {
+      const job = await api("/jobs", { method: "POST", body: JSON.stringify({ steps, title, confirmed }) });
+      location.hash = `#/jobs/${enc(job.id)}`;
+    } catch (e) {
+      fill(status, errorBox(e));
+      run.disabled = false;
+    }
+  });
+  show(h("div", { class: "toolbar" }, link("#/wizards", "← Wizards")),
+    h("h1", {}, title), h("p", { class: "muted" }, intro),
+    groups.map(g => h("div", { class: "card wizard-group" }, g.title ? h("h2", {}, g.title) : null, g.intro ? h("p", { class: "muted" }, g.intro) : null,
+      h("div", { class: "fields" }, Object.values(g.fields).map(f => f.el)))),
+    h("div", { class: "buttons left" }, h("button", { type: "button", class: "secondary", onclick: check }, "Check"), run),
+    status, planBox);
+}
+
+async function lists() {
+  const [instances, builds, grids, configsets, addons, regions] = await Promise.all(
+    ["/instances", "/builds", "/grids", "/configsets", "/addons", "/regions"].map(p => api(p)));
+  return { instances, builds, grids, configsets, addons, regions,
+    instanceNames: instances.map(i => i.name), buildNames: builds.map(b => b.name), configsetNames: configsets.map(c => c.name) };
+}
+
+const noBuild = () => show(h("h1", {}, "First, a build"),
+  h("p", {}, "Instances run an OpenSim build, and there is none yet. ", link("#/wizards/build", "Make one with the build wizard"), ", then come back."));
+
+const sizes = [["256", "256 m (1 square)"], ["512", "512 m (2 × 2)"], ["768", "768 m (3 × 3)"], ["1024", "1024 m (4 × 4)"]];
+
+function regionFields(ctx, grid) {
+  const taken = ctx.regions.filter(r => r.grid === grid);
+  const cells = r => Math.max(1, Math.round(r.size / 256));
+  return {
+    region: wizField({ label: "Region name", value: "Welcome", required: true }),
+    location: wizField({ label: "Location", value: "1000,1000", required: true, help: "Grid squares x,y of its south-west corner.",
+      check: v => {
+        const bad = locationOk(v);
+        if (bad) return bad;
+        const [x, y] = v.split(",").map(Number);
+        const hit = taken.find(r => x >= r.x && x < r.x + cells(r) && y >= r.y && y < r.y + cells(r));
+        return hit ? `${hit.name} is already at ${hit.x},${hit.y}` : null;
+      } }),
+    size: wizField({ label: "Size", type: "select", value: "256", choices: sizes }),
+  };
+}
+
+async function gridWizard(title) {
+  const ctx = await lists();
+  if (!ctx.builds.length) return noBuild();
+  const taken = [...ctx.instanceNames, ...ctx.configsetNames];
+  const grid = {
+    grid: wizField({ label: "Grid", required: true, placeholder: "e.g. mygrid", help: "A short name: the Robust instance and the simulators' config set are called this.", check: v => nameOk(v) || notIn(taken, "an instance or config set")(v) }),
+    name: wizField({ label: "Long name", placeholder: "default: the grid's name", help: "As viewers show it." }),
+    nick: wizField({ label: "Nick", placeholder: "default: the grid's name" }),
+    host: wizField({ label: "Public host name", value: location.hostname === "localhost" ? "" : location.hostname, required: true,
+      help: "Where viewers and other grids reach it: a DNS name or address, not localhost if anyone else is to log in." }),
+    build: wizField({ label: "Build", type: "select", value: ctx.buildNames[0], choices: ctx.buildNames }),
+  };
+  const owner = {
+    owner: wizField({ label: "Owner's avatar", required: true, placeholder: "First Last", check: avatarOk, help: "Made on the grid; owns the estate." }),
+    password: wizField({ label: "Owner's password", type: "password", required: true, check: v => v.length < 8 ? "at least 8 characters" : /[\s"]/.test(v) ? "no spaces or double quotes" : null }),
+    email: wizField({ label: "Owner's email", placeholder: "optional" }),
+  };
+  const sim = {
+    sim: wizField({ label: "Simulator instance", value: "", placeholder: "e.g. mygrid-sim1", required: true, check: v => nameOk(v) || notIn(taken, "an instance")(v) }),
+    db: wizField({ label: "Database", type: "select", value: "mariadb", choices: ["mariadb", "sqlite"] }),
+    ...regionFields(ctx, null),
+  };
+  grid.grid.input.addEventListener("input", () => { if (!sim.sim.input.dataset.touched) sim.sim.set(grid.grid.get() ? `${grid.grid.get()}-sim1` : ""); });
+  sim.sim.input.addEventListener("input", () => { sim.sim.input.dataset.touched = "1"; });
+  wizardFrame(title, "Robust services on this machine, a simulator instance with a welcome region, and the owner's avatar. The grid starts at the end.",
+    [{ title: "The grid", fields: grid }, { title: "Its owner", fields: owner }, { title: "The first simulator", fields: sim }],
+    v => {
+      if (v.sim === v.grid) throw new Error("The simulator needs a name of its own (the grid's Robust instance has the grid's)");
+      return {
+        steps: [
+          ["grid", "add", v.grid, "--host", v.host, "--build", v.build, ...(v.name ? ["--name", v.name] : []), ...(v.nick ? ["--nick", v.nick] : [])],
+          ["start", v.grid],
+          ["user", "create", v.grid, v.owner, "--password", v.password, ...(v.email ? ["--email", v.email] : [])],
+          ["instance", "add", v.sim, "--build", v.build, "--configset", v.grid, "--db", v.db, "--estate-owner", v.owner],
+          ["region", "add", v.region, "--instance", v.sim, "--location", v.location, "--size", v.size],
+          ["grid", "start", v.grid],
+        ],
+        notes: [`The ports viewers need (from 'osctl grid show ${v.grid}') must be open in the firewall; the private port must not be.`],
+      };
+    });
+}
+
+async function standaloneWizard(title) {
+  const ctx = await lists();
+  if (!ctx.builds.length) return noBuild();
+  const sets = ctx.configsets.filter(c => c.mode === "standalone").map(c => [c.name, `${c.name}: ${c.description}`]);
+  const f = {
+    name: wizField({ label: "Instance", required: true, placeholder: "e.g. home", check: v => nameOk(v) || notIn(ctx.instanceNames, "an instance")(v) }),
+    build: wizField({ label: "Build", type: "select", value: ctx.buildNames[0], choices: ctx.buildNames }),
+    configset: wizField({ label: "Kind", type: "select", value: "standalone", choices: sets }),
+    db: wizField({ label: "Database", type: "select", value: "sqlite", choices: ["sqlite", "mariadb"], help: "SQLite needs nothing set up; MariaDB needs 'sudo osctl db init' once." }),
+  };
+  const owner = {
+    owner: wizField({ label: "Owner's avatar", required: true, placeholder: "First Last", check: avatarOk, help: "Made when it first starts; owns the estate." }),
+    password: wizField({ label: "Owner's password", type: "password", required: true, check: v => v.length < 8 ? "at least 8 characters" : null }),
+  };
+  const region = { ...regionFields(ctx, null), start: wizField({ label: "Start it at the end", type: "checkbox", value: true }) };
+  wizardFrame(title, "An instance that is its own grid: its own avatars, assets and inventory.",
+    [{ title: "The instance", fields: f }, { title: "Its owner", fields: owner }, { title: "The region", fields: region }],
+    v => ({
+      steps: [
+        ["instance", "add", v.name, "--build", v.build, "--configset", v.configset, "--db", v.db, "--estate-owner", v.owner, "--estate-owner-password", v.password],
+        ["region", "add", v.region, "--instance", v.name, "--location", v.location, "--size", v.size],
+        ...(v.start ? [["start", v.name]] : []),
+      ],
+    }));
+}
+
+async function gridRegionWizard(title) {
+  const ctx = await lists();
+  if (!ctx.builds.length) return noBuild();
+  const sets = ctx.configsets.filter(c => c.mode === "grid" && c.grid && !ctx.grids.some(g => g.name === c.name));
+  if (!sets.length) return show(h("h1", {}, title), h("p", {}, "There is no config set for another grid. ", link("#/configsets", "Config sets")));
+  const f = {
+    configset: wizField({ label: "Grid", type: "select", value: sets[0].name, choices: sets.map(c => [c.name, `${c.name}: ${c.description}`]) }),
+    name: wizField({ label: "Instance", required: true, placeholder: "e.g. osgrid1", check: v => nameOk(v) || notIn(ctx.instanceNames, "an instance")(v) }),
+    build: wizField({ label: "Build", type: "select", value: ctx.buildNames[0], choices: ctx.buildNames }),
+    db: wizField({ label: "Database", type: "select", value: "mariadb", choices: ["mariadb", "sqlite"], help: "MariaDB needs 'sudo osctl db init' once." }),
+    owner: wizField({ label: "Estate owner", required: true, placeholder: "First Last", check: avatarOk, help: "Your avatar on that grid (it must exist there)." }),
+  };
+  const region = { ...regionFields(ctx, null), start: wizField({ label: "Start it at the end", type: "checkbox", value: true }) };
+  region.location.el.querySelector(".help").textContent = "Grid squares x,y: a place that is free on that grid (look at its map first).";
+  wizardFrame(title, "A simulator on someone else's grid: osctl fetches the grid's published settings and adds your region.",
+    [{ title: "The simulator", fields: f }, { title: "The region", fields: region }],
+    v => ({
+      steps: [
+        ["configset", "fetch", v.configset],
+        ["instance", "add", v.name, "--build", v.build, "--configset", v.configset, "--db", v.db, "--estate-owner", v.owner],
+        ["region", "add", v.region, "--instance", v.name, "--location", v.location, "--size", v.size],
+        ...(v.start ? [["start", v.name]] : []),
+      ],
+      notes: ["The grid decides whether the location is free: if it is taken, the region does not come up and the log says so."],
+    }));
+}
+
+// Looks at a repository (git ls-remote on the server) and fills a branch list from it.
+function repoLookup(repoField, refField, onFound) {
+  const result = h("div", { class: "help" });
+  const button = h("button", { type: "button", class: "secondary small", onclick: async () => {
+    result.textContent = "Looking…";
+    try {
+      const r = await api(`/git/refs?repo=${enc(repoField.get())}`);
+      result.textContent = `Found: default branch ${r.defaultBranch ?? "?"}; branches ${r.branches.join(", ")}${r.tags.length ? `; latest tags ${r.tags.slice(0, 5).join(", ")}` : ""}.`;
+      const list = h("datalist", { id: `refs-${Math.random().toString(36).slice(2)}` }, [...r.branches, ...r.tags].map(b => h("option", { value: b })));
+      refField.input.setAttribute("list", list.id);
+      refField.el.append(list);
+      if (!refField.get() && r.defaultBranch) refField.set(r.defaultBranch);
+      onFound?.(r);
+    } catch (e) {
+      result.textContent = "";
+      result.append(errorBox(e));
+    }
+  } }, "Look at it");
+  repoField.el.append(h("div", { class: "toolbar" }, button), result);
+}
+
+async function buildWizard(title) {
+  const ctx = await lists();
+  const f = {
+    name: wizField({ label: "Build name", required: true, placeholder: "e.g. master", check: v => nameOk(v) || notIn(ctx.buildNames, "a build")(v) }),
+    repo: wizField({ label: "OpenSim repository", value: "https://github.com/opensim/opensim.git", required: true }),
+    ref: wizField({ label: "Branch, tag or commit", placeholder: "default: the repository's default branch" }),
+    dotnet: wizField({ label: ".NET", type: "select", value: "", choices: [["", "OpenSim's default (today 8)"], ["8", ".NET 8"], ["10", ".NET 10"]] }),
+    patches: wizField({ label: "Patches directory", placeholder: "optional, relative to /etc/osctl/builds" }),
+  };
+  repoLookup(f.repo, f.ref);
+  const addons = { addons: wizField({ label: "Add-ons", type: "checklist", choices: ctx.addons.map(a => [a.name, a.name, a.description]) }) };
+  const update = { update: wizField({ label: "Build it now (a few minutes; the build log shows as it goes)", type: "checkbox", value: true }) };
+  wizardFrame(title, "A named OpenSim build from git. Instances run its current release.",
+    [{ title: "The source", fields: f }, { title: "Add-ons from the catalog", intro: "Built into it, from their own repositories.", fields: addons }, { fields: update }],
+    v => ({
+      steps: [
+        ["build", "add", v.name, "--repo", v.repo, ...(v.ref ? ["--ref", v.ref] : []), ...(v.dotnet ? ["--dotnet", v.dotnet] : []), ...(v.patches ? ["--patches", v.patches] : [])],
+        ...v.addons.map(a => ["build", "addon", "add", v.name, a]),
+        ...(v.update ? [["build", "update", v.name, "--verbose"]] : []),
+      ],
+    }));
+}
+
+async function addonRepoWizard(title) {
+  const ctx = await lists();
+  const names = ctx.addons.map(a => a.name);
+  const f = {
+    name: wizField({ label: "Name", required: true, placeholder: "e.g. MyModule", check: v => /^[A-Za-z0-9][\w.-]{0,63}$/.test(v) ? null : "letters, digits, _ . and -" }),
+    repo: wizField({ label: "Repository", required: true, placeholder: "https://github.com/someone/MyModule.git" }),
+    ref: wizField({ label: "Branch or tag", placeholder: "default: the repository's default branch" }),
+    description: wizField({ label: "Description", placeholder: "what it does" }),
+    homepage: wizField({ label: "Homepage", placeholder: "optional" }),
+    scope: wizField({ label: "Its settings go", type: "select", value: "simulator", choices: [["simulator", "in the simulator's configuration"], ["region", "in each region's section"], ["both", "both"]] }),
+    example: wizField({ label: "Example settings file", placeholder: "optional, e.g. config/MyModule.ini.example" }),
+    required: wizField({ label: "Settings it needs", placeholder: "optional, e.g. MyModule|Enabled, Region|MyModuleEnabled" }),
+  };
+  const known = h("div");
+  f.name.input.addEventListener("input", () => fill(known, names.includes(f.name.get())
+    ? h("p", { class: "notice" }, `The catalog already has '${f.name.get()}': this replaces it in your catalog.`) : null));
+  f.name.el.append(known);
+  repoLookup(f.repo, f.ref, () => {
+    if (!f.homepage.get() && /^https:\/\/(github|gitlab)\.com\//.test(f.repo.get())) f.homepage.set(f.repo.get().replace(/\.git$/, ""));
+  });
+  const trust = { trust: wizField({ label: "I trust this repository: its code will run inside OpenSim, with OpenSim's access to this machine", type: "checkbox", required: true }) };
+  wizardFrame(title, "Adds an add-on to your catalog (/etc/osctl/addons.ini), so builds can add it by name. Look at the repository first.",
+    [{ fields: f }, { title: "Trust", fields: trust }],
+    v => {
+      if (!v.trust) throw new Error("Tick the box to say you trust it");
+      return { steps: [["addon", "add", v.name, "--repo", v.repo, ...(v.ref ? ["--ref", v.ref] : []), ...(v.description ? ["--description", v.description] : []),
+        ...(v.homepage ? ["--homepage", v.homepage] : []), "--scope", v.scope, ...(v.example ? ["--example", v.example] : []),
+        ...(v.required ? ["--required", v.required] : []), "--yes"]], confirmed: true };
+    });
+}
+
+// An add-on's settings for an instance: what its example file sets (with the comments as help), current values
+// filled in; only what you change is written (config set, region set).
+async function addonSettingsWizard(title) {
+  const ctx = await lists();
+  const sims = ctx.instances.filter(i => i.kind !== "robust");
+  if (!sims.length) return show(h("h1", {}, title), h("p", {}, "There are no simulator instances yet."));
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const pickInstance = h("select", {}, sims.map(i => h("option", { value: i.name, selected: i.name === params.get("instance") }, `${i.name} (build ${i.build})`)));
+  const pickAddon = h("select", {}, ctx.addons.map(a => h("option", { value: a.name, selected: a.name === params.get("addon") }, a.name)));
+  const pickers = h("div", { class: "toolbar" }, h("label", {}, "Instance ", pickInstance), h("label", {}, "Add-on ", pickAddon));
+  const intro = "The settings the add-on reads, from its example file in the instance's build. Values it has now are filled in; only what you change is written, as overrides that take effect at the next start.";
+  const base = (...content) => show(h("div", { class: "toolbar" }, link("#/wizards", "← Wizards")), h("h1", {}, title), h("p", { class: "muted" }, intro), pickers, content);
+  async function load() {
+    base(h("p", { class: "muted" }, "Reading…"));
+    const instance = pickInstance.value, addon = pickAddon.value;
+    let view, config;
+    try {
+      [view, config] = await Promise.all([api(`/addon-settings/${enc(addon)}?instance=${enc(instance)}`), api(`/config/${enc(instance)}`)]);
+    } catch (e) { return base(errorBox(e)); }
+    const current = {};
+    for (const s of config.sections) for (const e of s.entries) current[`${s.name}|${e.key}`] = e.value;
+    const groups = [];
+    if (!view.inBuild)
+      groups.push({ title: "Not in the build", intro: `Build '${view.build}' does not have ${addon}: these settings do nothing until it does. The build wizard, or 'osctl build addon add ${view.build} ${addon}' then 'osctl build update ${view.build}', adds it.`, fields: {} });
+    const keyOf = {};
+    for (const section of view.sections) {
+      const fields = {};
+      if (section.perRegion) {
+        if (!view.regions.length) continue;
+        fields["@regions"] = wizField({ label: "Regions", type: "checklist", choices: view.regions, value: view.regions.length === 1 ? view.regions : [] });
+      }
+      for (const st of section.settings) {
+        const id = `${section.perRegion ? "@region" : section.name}|${st.key}`;
+        const now = section.perRegion ? undefined : current[`${section.name}|${st.key}`];
+        const field = st.choices && st.choices.length
+          ? wizField({ label: st.key, type: "select", value: now ?? "", choices: [["", now === undefined ? `(not set${st.example ? `; example: ${st.example}` : ""})` : "(as now)"], ...st.choices], help: st.help })
+          : wizField({ label: st.key, value: now ?? "", placeholder: st.example ? `example: ${st.example}` : "", required: st.required && !section.perRegion, help: st.help });
+        field.now = now ?? "";
+        if (st.required && now === undefined && st.example && !section.perRegion) field.set(st.example);
+        fields[id] = field;
+        keyOf[id] = { section: section.name, key: st.key, perRegion: section.perRegion, field };
+      }
+      groups.push({ title: section.perRegion ? "Each region's settings" : `[${section.name}]`, intro: section.perRegion ? "Set in the regions ticked; leave a value empty to leave it as it is." : null, fields });
+    }
+    const running = (await api("/status")).find(x => x.name === instance)?.state === "running";
+    groups.push({ fields: { "@restart": wizField({ label: `Restart ${instance} at the end, so the settings take effect`, type: "checkbox", value: running }) } });
+    wizardFrame(`${title}: ${addon} on ${instance}`, view.description || "", groups, v => {
+      const instanceSettings = {};
+      const regionSettings = [];
+      for (const [id, k] of Object.entries(keyOf)) {
+        const value = v[id];
+        if (value === "" || value === k.field.now) continue;
+        if (k.perRegion) regionSettings.push(`${k.key}=${value}`);
+        else (instanceSettings[k.section] ||= []).push(`${k.key}=${value}`);
+      }
+      const steps = Object.entries(instanceSettings).map(([section, kv]) => ["config", "set", section, ...kv, "--instance", instance]);
+      if (regionSettings.length) {
+        if (!v["@regions"]?.length) throw new Error("Tick the regions the per-region settings go in");
+        for (const r of v["@regions"]) steps.push(["region", "set", r, ...regionSettings, "--instance", instance]);
+      }
+      if (!steps.length) throw new Error("Nothing to change: every value is as it is now");
+      if (v["@restart"]) steps.push(["restart", instance]);
+      return { steps };
+    });
+    // wizardFrame draws the page: the pickers go back under its title.
+    main.querySelector("h1").after(h("p", { class: "muted" }, intro), pickers);
+  }
+  pickInstance.addEventListener("change", load);
+  pickAddon.addEventListener("change", load);
+  load();
 }
 
 // ---------------------------------------------------------------- start

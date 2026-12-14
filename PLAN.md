@@ -583,6 +583,19 @@ its progress; a failed step stops the wizard and says what was done and what was
 - An add-on's configuration for an instance: the settings the catalog says it needs (e.g. SpatialAudioServer voice:
   `ServerURI`, `APIKey`, `StunServers`), written as an override file.
 
+As built (#15): a wizard is one job of several steps (`POST /api/jobs` with `steps` and a `title`; `JobRecord.Steps`
+with each step's state: pending, running, succeeded, failed, skipped). Every step is checked before the first runs
+(`POST /api/jobs/check`, the same checks as a job); the page checks names, avatar names and locations against what
+exists first. A failed step stops the job; its output ends with what was done and what was not. The add-on wizard
+reads the add-on's example file from the instance's build (`Web/AddonSettings.cs`: comment lines above a key are
+its help; OpenSim's `;# {Key} {} {question} {choices} default` markup gives a question and choices), marks the
+catalog's Required settings, fills in the instance's current values, and writes only what changed (`config set` per
+section, `region set` per region ticked), optionally restarting. The build and catalog wizards look at a
+repository first (`GET /api/git/refs`: `git ls-remote --symref`, https/ssh/git URLs or absolute paths, no prompts,
+30 s). The catalog wizard's trust tick box is its confirmation (`addon add --yes`). Also added: the grid wizard's
+order follows `grid add`'s own advice (start the grid, create the owner, then the simulator), and the catalog's
+os-webrtc-sas entry now requires `SpatialVoiceService`/`NonSpatialVoiceService` too.
+
 **Add-on catalog.** Known add-on modules, usable from the CLI as well as the UI:
 
 - A default catalog ships with osctl (`src/Osctl/Defaults/addons.ini`, updated with releases); a local catalog

@@ -5,6 +5,11 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- `osctl web` has wizards: a grid of your own, a standalone, a region on OSGrid, a build with add-ons, an add-on's settings for an instance, and adding a trusted repository to the catalog. Each checks its inputs, shows the commands, then runs them as one job that stops at the first failure.
+- The catalog's os-webrtc-sas entry also needs `[WebRtcVoice] SpatialVoiceService` and `NonSpatialVoiceService`, without which OpenSim does not use SpatialAudioServer.
+
+## 0.6.0 (2026-12-14)
+
 - `osctl web` runs commands too: a form for every command (with the command line it runs), action buttons on each page, adding and moving regions on the map, and jobs with live output, kept 30 days, one at a time per instance or build.
 - `build update` no longer leaves MSBuild worker processes running for 15 minutes after a build.
 

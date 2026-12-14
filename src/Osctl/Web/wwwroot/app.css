@@ -21,8 +21,8 @@ a:hover { text-decoration: underline; }
 header { display: flex; align-items: center; gap: 1rem; padding: .5rem 1rem; background: var(--panel);
   border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
 .brand { font-weight: 700; font-size: 1.1rem; color: var(--text); }
-nav { display: flex; gap: .15rem; flex-wrap: wrap; flex: 1; }
-nav a { padding: .3rem .55rem; border-radius: 6px; color: var(--muted); }
+nav { display: flex; gap: .05rem; flex-wrap: wrap; flex: 1; }
+nav a { padding: .25rem .42rem; border-radius: 6px; color: var(--muted); font-size: .93rem; }
 nav a.active { background: var(--sel); color: var(--text); }
 nav a:hover { text-decoration: none; color: var(--text); }
 .who { color: var(--muted); white-space: nowrap; }
@@ -148,3 +148,17 @@ svg.map rect.slot:hover { fill: var(--sel); }
 svg.map.mode-add rect.region { cursor: not-allowed; }
 svg.map rect.picked { stroke: var(--accent); stroke-width: 4; }
 svg.map line.cell { pointer-events: none; }
+
+.wizard-card { display: block; color: var(--text); }
+.wizard-card:hover { text-decoration: none; border-color: var(--accent); }
+.wizard-card h2 { color: var(--accent); }
+.wizard-group { margin-bottom: 1rem; max-width: 760px; }
+.checklist { display: grid; gap: .3rem; }
+.field-error { color: var(--bad); font-size: .85rem; }
+.field-error:empty { display: none; }
+.buttons.left { justify-content: flex-start; margin: .5rem 0 1rem; }
+ol.steps { padding-left: 1.4rem; }
+ol.steps li { margin: .3rem 0; }
+ol.steps li.bad code { color: var(--bad); }
+.s-pending, .s-skipped { color: var(--muted); }
+a.button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }

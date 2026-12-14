@@ -90,7 +90,10 @@ internal static class WebApi
         });
     }
 
-    internal sealed record JobRequest(string[]? Args, string? Input, bool Confirmed);
+    internal sealed record JobRequest(string[]? Args, string? Input, bool Confirmed, string[][]? Steps = null, string? Title = null)
+    {
+        public IReadOnlyList<IReadOnlyList<string>> All => Steps is { Length: > 0 } ? Steps : [Args ?? []];
+    }
 
     /// <summary>Jobs (#14): run any command the web offers, follow its output, look at earlier ones.</summary>
     public static void MapJobs(RouteGroupBuilder api)
@@ -155,13 +158,49 @@ internal static class WebApi
             }
             try
             {
-                var record = jobs.Start(context.User.Identity?.Name ?? "?", request?.Args ?? [], request?.Input, request?.Confirmed == true);
+                if (request?.Title is { Length: > 200 })
+                    return Results.Json(new { error = "The title is too long" }, WebServer.Json, statusCode: StatusCodes.Status400BadRequest);
+                var record = jobs.Start(context.User.Identity?.Name ?? "?", request?.All ?? [[]], request?.Input, request?.Confirmed == true, request?.Title);
                 return Results.Json(View(record), WebServer.Json, statusCode: StatusCodes.Status202Accepted);
             }
             catch (JobRefused e)
             {
                 return Results.Json(new { error = e.Message }, WebServer.Json,
                     statusCode: e.Busy ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest);
+            }
+        });
+
+        // A wizard's steps checked before anything runs: each step's command, what it touches, or its error.
+        api.MapPost("/jobs/check", async (HttpContext context, WebJobs jobs) =>
+        {
+            JobRequest? request;
+            try
+            {
+                request = await context.Request.ReadFromJsonAsync<JobRequest>(WebServer.Json);
+            }
+            catch (JsonException)
+            {
+                return Results.Json(new { error = "Expected JSON: {\"steps\": [[...], ...]}" }, WebServer.Json, statusCode: StatusCodes.Status400BadRequest);
+            }
+            var steps = jobs.Check(request?.All ?? [[]], request?.Confirmed == true);
+            return Results.Json(new { ok = steps.All(x => x.Error is null), steps }, WebServer.Json);
+        });
+
+        // What an add-on's example file sets (#15): for the add-on wizard, from the instance's build.
+        api.MapGet("/addon-settings/{name}", (HttpRequest r, WebServerOptions options) => Guard(() =>
+            Results.Json(AddonSettings.Read(options.Paths, Name(r, "name"), Check(r.Query["instance"].FirstOrDefault() ?? "")), WebServer.Json)));
+
+        // A git repository's branches and default branch (#15: the build and add-on wizards check a repository first).
+        api.MapGet("/git/refs", async (HttpRequest r, WebServerOptions options, HttpContext context) =>
+        {
+            var repo = r.Query["repo"].FirstOrDefault() ?? "";
+            try
+            {
+                return Results.Json(await GitRefs.ListAsync(options.Environment(TextWriter.Null, TextWriter.Null).Runner, repo, context.RequestAborted), WebServer.Json);
+            }
+            catch (OsctlException e)
+            {
+                return Results.Json(new { error = e.Message }, WebServer.Json, statusCode: StatusCodes.Status400BadRequest);
             }
         });
 
@@ -172,7 +211,7 @@ internal static class WebApi
 
     private static object View(JobRecord r) => new
     {
-        r.Id, r.User, r.Command, r.Args, r.CommandLine, r.Targets, r.State, r.Started, r.Ended, r.Exit,
+        r.Id, r.User, r.Command, r.Args, r.CommandLine, r.Targets, r.State, r.Started, r.Ended, r.Exit, r.Title, r.Steps,
     };
 
     private static string[] Since(HttpRequest r) =>
