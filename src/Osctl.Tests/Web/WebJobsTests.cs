@@ -194,6 +194,7 @@ public sealed class WebJobsTests : IAsyncLifetime
     [InlineData("start", "instance:*")]
     [InlineData("backup create", "instance:*")]
     [InlineData("region set Welcome MaxAgents=20", "instance:Test1")]
+    [InlineData("region set New MaxAgents=20", "region:New")]
     [InlineData("region defaults set MaxAgents=20 --global", "osctl")]
     [InlineData("build update", "build:*")]
     [InlineData("build addon add master OpenSimTide", "build:master")]
@@ -226,5 +227,129 @@ public sealed class WebJobsTests : IAsyncLifetime
         Assert.Equal(JobRecord.Interrupted, jobs.Find("29990101-000000-bbbbbb")!.State);
         Assert.Null(jobs.Find("20000101-000000-aaaaaa"));
         Assert.Null(jobs.Find("../../etc/passwd"));
+    }
+}
+
+// Wizards (#15): jobs of several steps, the add-on settings they offer, repositories they look at.
+public sealed class WebWizardTests : IAsyncLifetime
+{
+    private readonly InstanceFixture f = new();
+    private WebJobs jobs = null!;
+
+    public async Task InitializeAsync()
+    {
+        Osctl.Ini.IniFileEditor.SetValue(f.Paths.SecretsFile, "Database", "Password", "dbpass");
+        await f.Ok("instance", "add", "Test1", "--db", "sqlite", "--estate-owner", "Test User");
+        await f.Ok("region", "add", "Welcome", "--instance", "Test1", "--location", "1000,1000");
+        jobs = new WebJobs(new WebServerOptions(f.Paths, SettingsLoader.Load(f.Paths).Settings,
+            (output, error) => new CliEnvironment(f.Runner, output, error, Downloader: f.Web, Ports: f.Ports, Databases: f.Databases),
+            TimeProvider.System), NullLogger.Instance);
+    }
+
+    public Task DisposeAsync()
+    {
+        f.Dispose();
+        return Task.CompletedTask;
+    }
+
+    private async Task<(JobRecord Record, string Output)> WaitAsync(JobRecord started)
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var read = await jobs.ReadAsync(started.Id, 0, TimeSpan.FromMilliseconds(50), CancellationToken.None);
+            if (read!.Value.Record.State != JobRecord.Running)
+                return (read.Value.Record, read.Value.Text);
+        }
+        throw new TimeoutException();
+    }
+
+    [Fact]
+    public async Task StepsRunInOrder()
+    {
+        var job = jobs.Start("admin", [
+            ["region", "add", "Two", "--instance", "Test1", "--location", "1001,1000"],
+            ["region", "set", "Two", "MaxAgents=20", "--instance", "Test1"],
+        ], null, false, "Two regions");
+        Assert.Equal("wizard", job.Command);
+        Assert.Equal(["instance:Test1"], job.Targets);
+        var (record, output) = await WaitAsync(job);
+        Assert.Equal(JobRecord.Succeeded, record.State);
+        Assert.Equal("Two regions", record.Title);
+        Assert.All(record.Steps!, s => Assert.Equal(JobRecord.Succeeded, s.State));
+        Assert.Contains("==> Step 2 of 2: osctl region set Two MaxAgents=20 --instance Test1", output);
+        Assert.Contains("All 2 steps done", output);
+        Assert.Contains("MaxAgents", await f.Ok("region", "get", "Two", "--own"));
+    }
+
+    [Fact]
+    public async Task AFailedStepStopsTheRestAndSaysWhatWasDone()
+    {
+        var job = jobs.Start("admin", [
+            ["region", "add", "Two", "--instance", "Test1", "--location", "1001,1000"],
+            ["region", "add", "Clash", "--instance", "Test1", "--location", "1000,1000"],
+            ["region", "add", "Three", "--instance", "Test1", "--location", "1002,1000"],
+        ], null, false, null);
+        var (record, output) = await WaitAsync(job);
+        Assert.Equal(JobRecord.Failed, record.State);
+        Assert.Equal([JobRecord.Succeeded, JobRecord.Failed, JobStep.Skipped], record.Steps!.Select(s => s.State));
+        Assert.Contains("Stopped at step 2 of 3", output);
+        Assert.Contains("Done: osctl region add Two", output);
+        Assert.Contains("Not done: osctl region add Clash", output);
+        Assert.DoesNotContain("Three", await f.Ok("region", "list"));
+    }
+
+    [Fact]
+    public void EveryStepIsCheckedBeforeAnyRuns()
+    {
+        var refused = Assert.Throws<JobRefused>(() => jobs.Start("admin", [
+            ["region", "add", "Two", "--instance", "Test1", "--location", "1001,1000"],
+            ["db", "init"],
+        ], null, false, null));
+        Assert.StartsWith("Step 2: ", refused.Message);
+        Assert.Empty(jobs.List());
+        var check = jobs.Check([["instance", "show", "Test1"], ["region", "remove", "Welcome", "--yes"]], confirmed: false);
+        Assert.Null(check[0].Error);
+        Assert.Contains("confirm", check[1].Error);
+        Assert.Null(jobs.Check([["region", "remove", "Welcome", "--yes"]], confirmed: true)[0].Error);
+    }
+
+    [Fact]
+    public void AnAddonsSettingsComeFromItsExampleAndTheCatalog()
+    {
+        // The fixture's build has no add-ons: os-webrtc-sas is not in it, and only the catalog's required settings show.
+        var view = AddonSettings.Read(f.Paths, "os-webrtc-sas", "Test1");
+        Assert.False(view.InBuild);
+        Assert.Contains(view.Sections, s => s.Name == "SasWebRtcVoice" && s.Settings.Any(x => x.Key == "APIKey" && x.Required));
+        Assert.Contains(view.Sections, s => s.Name == "Startup" && s.Settings.Any(x => x.Key == "StunServers"));
+        Assert.Contains(view.Sections, s => s.PerRegion && s.Settings.Any(x => x.Key == "SasEngine"));
+        Assert.Equal(["Welcome"], view.Regions);
+        Assert.Throws<OsctlException>(() => AddonSettings.Read(f.Paths, "Nope", "Test1"));
+    }
+
+    [Fact]
+    public void ExampleFilesGiveHelpAndChoices()
+    {
+        var sections = AddonSettings.Scan([
+            "; A heading comment", "", "[Tide]",
+            "\t;# {TideEnabled} {} {Enable the tide?} {true false} false",
+            "\t;; more words", "\tTideEnabled = True",
+            "    ; How often", "    Rate = \"50\"", "    no equals here",
+        ]);
+        var tide = Assert.Single(sections);
+        Assert.Equal("Tide", tide.Name);
+        Assert.Equal(("TideEnabled", "True", "Enable the tide? more words"), (tide.Settings[0].Key, tide.Settings[0].Example, tide.Settings[0].Help));
+        Assert.Equal(["true", "false"], tide.Settings[0].Choices);
+        Assert.Equal(("Rate", "50", "How often"), (tide.Settings[1].Key, tide.Settings[1].Example, tide.Settings[1].Help));
+    }
+
+    [Fact]
+    public async Task RepositoriesAreLookedAtWithLsRemote()
+    {
+        var parsed = GitRefs.Parse("r", "ref: refs/heads/main\tHEAD\nabc\tHEAD\nabc\trefs/heads/main\ndef\trefs/heads/dev\n111\trefs/tags/v1\n111\trefs/tags/v1^{}\n");
+        Assert.Equal("main", parsed.DefaultBranch);
+        Assert.Equal(["main", "dev"], parsed.Branches);
+        Assert.Equal(["v1"], parsed.Tags);
+        foreach (var bad in new[] { "--upload-pack=x", "file:///etc", "../x", "relative/path", "" })
+            await Assert.ThrowsAsync<OsctlException>(() => GitRefs.ListAsync(f.Runner, bad, CancellationToken.None));
     }
 }
