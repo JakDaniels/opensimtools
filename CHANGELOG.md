@@ -5,6 +5,10 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+- The web interface's add-on settings wizard shows each region's current values (one block per region), not only the example's: per-region settings you had set were not shown.
+
+## 0.7.0 (2026-12-14)
+
 - `osctl web` has wizards: a grid of your own, a standalone, a region on OSGrid, a build with add-ons, an add-on's settings for an instance, and adding a trusted repository to the catalog. Each checks its inputs, shows the commands, then runs them as one job that stops at the first failure.
 - The catalog's os-webrtc-sas entry also needs `[WebRtcVoice] SpatialVoiceService` and `NonSpatialVoiceService`, without which OpenSim does not use SpatialAudioServer.
 

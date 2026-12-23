@@ -1015,7 +1015,10 @@ function wizardFrame(title, intro, groups, plan) {
   });
   show(h("div", { class: "toolbar" }, link("#/wizards", "← Wizards")),
     h("h1", {}, title), h("p", { class: "muted" }, intro),
-    groups.map(g => h("div", { class: "card wizard-group" }, g.title ? h("h2", {}, g.title) : null, g.intro ? h("p", { class: "muted" }, g.intro) : null,
+    groups.map(g => g.collapsed
+      ? h("details", { class: "card wizard-group" }, h("summary", {}, h("h2", {}, g.title)), g.intro ? h("p", { class: "muted" }, g.intro) : null,
+        h("div", { class: "fields" }, Object.values(g.fields).map(f => f.el)))
+      : h("div", { class: "card wizard-group" }, g.title ? h("h2", {}, g.title) : null, g.intro ? h("p", { class: "muted" }, g.intro) : null,
       h("div", { class: "fields" }, Object.values(g.fields).map(f => f.el)))),
     h("div", { class: "buttons left" }, h("button", { type: "button", class: "secondary", onclick: check }, "Check"), run),
     status, planBox);
@@ -1230,7 +1233,7 @@ async function addonSettingsWizard(title) {
   const pickInstance = h("select", {}, sims.map(i => h("option", { value: i.name, selected: i.name === params.get("instance") }, `${i.name} (build ${i.build})`)));
   const pickAddon = h("select", {}, ctx.addons.map(a => h("option", { value: a.name, selected: a.name === params.get("addon") }, a.name)));
   const pickers = h("div", { class: "toolbar" }, h("label", {}, "Instance ", pickInstance), h("label", {}, "Add-on ", pickAddon));
-  const intro = "The settings the add-on reads, from its example file in the instance's build. Values it has now are filled in; only what you change is written, as overrides that take effect at the next start.";
+  const intro = "The settings the add-on reads, from its example file in the instance's build, with the values they have now (the instance's, and each region's). Only what you change is written; it takes effect at the next start.";
   const base = (...content) => show(h("div", { class: "toolbar" }, link("#/wizards", "← Wizards")), h("h1", {}, title), h("p", { class: "muted" }, intro), pickers, content);
   async function load() {
     base(h("p", { class: "muted" }, "Reading…"));
@@ -1244,42 +1247,67 @@ async function addonSettingsWizard(title) {
     const groups = [];
     if (!view.inBuild)
       groups.push({ title: "Not in the build", intro: `Build '${view.build}' does not have ${addon}: these settings do nothing until it does. The build wizard, or 'osctl build addon add ${view.build} ${addon}' then 'osctl build update ${view.build}', adds it.`, fields: {} });
+    // Each region's settings as they are now (its own, then the instance's and global region defaults).
+    const perRegion = view.sections.filter(x => x.perRegion);
+    const regionNow = {};
+    if (perRegion.length)
+      await Promise.all(view.regions.map(async r => {
+        regionNow[r] = await api(`/regions/${enc(r)}?instance=${enc(instance)}`).catch(() => ({}));
+      }));
+    // A setting's input: its value now filled in; choices from the example's markup (with today's value kept
+    // even when it is not one of them).
+    const settingField = (st, now, required) => {
+      if (st.choices && st.choices.length) {
+        const choices = [...st.choices];
+        if (now !== undefined && !choices.includes(now)) choices.unshift(now);
+        return wizField({ label: st.key, type: "select", value: now ?? "", help: st.help,
+          choices: [["", now === undefined ? `(not set${st.example ? `; example: ${st.example}` : ""})` : "(leave as it is)"], ...choices] });
+      }
+      return wizField({ label: st.key, value: now ?? "", placeholder: now === undefined && st.example ? `not set; example: ${st.example}` : "",
+        required, help: st.help });
+    };
     const keyOf = {};
-    for (const section of view.sections) {
+    for (const section of view.sections.filter(x => !x.perRegion)) {
       const fields = {};
-      if (section.perRegion) {
-        if (!view.regions.length) continue;
-        fields["@regions"] = wizField({ label: "Regions", type: "checklist", choices: view.regions, value: view.regions.length === 1 ? view.regions : [] });
-      }
       for (const st of section.settings) {
-        const id = `${section.perRegion ? "@region" : section.name}|${st.key}`;
-        const now = section.perRegion ? undefined : current[`${section.name}|${st.key}`];
-        const field = st.choices && st.choices.length
-          ? wizField({ label: st.key, type: "select", value: now ?? "", choices: [["", now === undefined ? `(not set${st.example ? `; example: ${st.example}` : ""})` : "(as now)"], ...st.choices], help: st.help })
-          : wizField({ label: st.key, value: now ?? "", placeholder: st.example ? `example: ${st.example}` : "", required: st.required && !section.perRegion, help: st.help });
+        const id = `${section.name}|${st.key}`;
+        const now = current[id];
+        const field = settingField(st, now, st.required);
         field.now = now ?? "";
-        if (st.required && now === undefined && st.example && !section.perRegion) field.set(st.example);
+        if (st.required && now === undefined && st.example) field.set(st.example);
         fields[id] = field;
-        keyOf[id] = { section: section.name, key: st.key, perRegion: section.perRegion, field };
+        keyOf[id] = { section: section.name, key: st.key, field };
       }
-      groups.push({ title: section.perRegion ? "Each region's settings" : `[${section.name}]`, intro: section.perRegion ? "Set in the regions ticked; leave a value empty to leave it as it is." : null, fields });
+      groups.push({ title: `[${section.name}]`, fields });
+    }
+    for (const r of view.regions) {
+      const fields = {};
+      let anySet = false;
+      for (const section of perRegion) for (const st of section.settings) {
+        const id = `@region:${r}|${st.key}`;
+        const now = regionNow[r]?.[st.key];
+        if (now !== undefined) anySet = true;
+        const field = settingField(st, now, false);
+        field.now = now ?? "";
+        fields[id] = field;
+        keyOf[id] = { region: r, key: st.key, field };
+      }
+      if (Object.keys(fields).length)
+        groups.push({ title: `Region ${r}`, intro: anySet ? null : `None of ${addon}'s settings are set in this region yet.`, fields, collapsed: !anySet && view.regions.length > 1 });
     }
     const running = (await api("/status")).find(x => x.name === instance)?.state === "running";
     groups.push({ fields: { "@restart": wizField({ label: `Restart ${instance} at the end, so the settings take effect`, type: "checkbox", value: running }) } });
     wizardFrame(`${title}: ${addon} on ${instance}`, view.description || "", groups, v => {
       const instanceSettings = {};
-      const regionSettings = [];
+      const regionSettings = {};
       for (const [id, k] of Object.entries(keyOf)) {
         const value = v[id];
         if (value === "" || value === k.field.now) continue;
-        if (k.perRegion) regionSettings.push(`${k.key}=${value}`);
+        if (k.region) (regionSettings[k.region] ||= []).push(`${k.key}=${value}`);
         else (instanceSettings[k.section] ||= []).push(`${k.key}=${value}`);
       }
       const steps = Object.entries(instanceSettings).map(([section, kv]) => ["config", "set", section, ...kv, "--instance", instance]);
-      if (regionSettings.length) {
-        if (!v["@regions"]?.length) throw new Error("Tick the regions the per-region settings go in");
-        for (const r of v["@regions"]) steps.push(["region", "set", r, ...regionSettings, "--instance", instance]);
-      }
+      for (const [r, kv] of Object.entries(regionSettings)) steps.push(["region", "set", r, ...kv, "--instance", instance]);
       if (!steps.length) throw new Error("Nothing to change: every value is as it is now");
       if (v["@restart"]) steps.push(["restart", instance]);
       return { steps };
