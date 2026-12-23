@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.7.1 (2026-12-23)
+
 - The web interface's add-on settings wizard shows each region's current values (one block per region), not only the example's: per-region settings you had set were not shown.
 
 ## 0.7.0 (2026-12-14)
