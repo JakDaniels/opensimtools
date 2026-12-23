@@ -279,10 +279,22 @@ To see the result, and where each value comes from:
 ```
 osctl config show Test1 --section Startup Network   # the configuration it would start with now
 osctl config explain Test1 Startup physics          # every file that set it, in order, and the final value
+osctl config describe Test1 Startup physics         # what a setting does (also for one not set yet)
+osctl config describe Test1 --regions               # the same for region settings
 osctl config diff Test1                             # what changed since its last start
 osctl config tree                                   # the files under /etc/osctl osctl reads, with what each is (--all: every file)
 osctl config tree Test1                             # the files Test1's configuration is made from, in order
 ```
+
+**What a setting does.** OpenSim's own ini files explain most settings in comments. `config describe` (and
+`config explain`, after its list of files) shows that text, taken from the instance's own build so it matches the
+OpenSim it runs. It reads `OpenSim.ini.example`, `OpenSimDefaults.ini`, `config-include/`, `Regions/Regions.ini.example`
+and the build's add-ons' example files, with the choices, default and example values they give. A comment you write
+above a setting in your own overrides, config set files, region defaults or region files shows too, as "your
+note". The web interface shows the same help: hover over a key on an instance's Configuration tab or a region's page,
+or click its **i** for the full text; the "Override a setting" and region settings forms show it for the settings you
+type. Notes in an instance's `regions/Regions.ini` are lost when osctl rewrites that file (`region set`, `move`,
+`rename`): put them in `region-defaults.ini` or the region's own module file instead.
 
 `osctl config tree Test1` numbers the files in the order they are read (a later one wins), with each include under
 the file that includes it:

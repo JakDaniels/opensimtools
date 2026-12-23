@@ -106,6 +106,10 @@ public sealed class WebServerTests : IAsyncLifetime
     {
         var cookie = await LoginAsync();
         Assert.Equal(HttpStatusCode.BadRequest, (await GetAsync("/api/instances/--help", cookie)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GetAsync("/api/instances/@args", cookie)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await GetAsync("/api/config/Test1/describe?section=Startup&key=--root", cookie)).StatusCode);
+        var described = JsonDocument.Parse(await (await GetAsync("/api/config/Test1/describe?section=Startup&key=physics", cookie)).Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("physics", described.GetProperty("settings")[0].GetProperty("key").GetString());
         var missing = await GetAsync("/api/instances/Nope", cookie);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         Assert.Contains("There is no instance", await missing.Content.ReadAsStringAsync());

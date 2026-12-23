@@ -88,8 +88,10 @@ const when = t => t ? new Date(t).toLocaleString() : "–";
 // Paths as people know them: a build's bin/…, and /etc/osctl/… even under a test root.
 function shortPath(p) {
   if (!p) return p;
-  const bin = p.match(/\/builds\/[^/]+\/(?:current|releases\/[^/]+)\/bin\/(.*)$/);
+  const bin = p.match(/\/builds\/[^/]+\/(?:current|releases\/[^/]+|src)\/bin\/(.*)$/);
   if (bin) return "bin/" + bin[1];
+  const addon = p.match(/\/builds\/[^/]+\/addons\/(.*)$/);
+  if (addon) return addon[1];
   const etc = p.indexOf("/etc/osctl/");
   if (etc > 0) return p.slice(etc);
   return p.length > 70 ? "…" + p.slice(-68) : p;
@@ -281,14 +283,92 @@ async function regions() {
 }
 
 async function region(instanceName, name) {
-  const settings = await api(`/regions/${enc(name)}?instance=${enc(instanceName)}`);
+  const [settings, described] = await Promise.all([
+    api(`/regions/${enc(name)}?instance=${enc(instanceName)}`),
+    api(`/config/${enc(instanceName)}/describe?regions=1`).catch(() => null),
+  ]);
   const rows = Array.isArray(settings) ? settings
     : Object.entries(settings.settings || settings).map(([key, value]) => (typeof value === "object" && value !== null ? { key, ...value } : { key, value }));
+  const help = helpIndex(described, name);
   const which = { region: name, "--instance": instanceName };
   show(h("h1", {}, name), h("p", {}, "In ", link(`#/instances/${enc(instanceName)}`, instanceName)),
     actions(act("Change settings", "region set", { region: name, "--instance": instanceName }, "primary"),
       act("Move or resize", "region move", which), act("Rename", "region rename", which), act("Remove", "region remove", which, "danger")),
-    table([["Setting", r => r.key ?? r.name], ["Value", r => String(r.value ?? "")], ["From", r => r.origin ? h("span", { class: "from" }, r.origin) : null]], rows));
+    settingsTable([["Value", r => String(r.value ?? "")], ["From", r => r.origin ? h("span", { class: "from" }, r.origin) : null]],
+      rows, r => r.key ?? r.name, r => help.get(name, r.key ?? r.name), new Set()));
+}
+
+// ---------------------------------------------------------------- settings' help (#26)
+
+// Help from 'config describe --json', looked up by section (a region's name for Regions.ini) and key, any case.
+function helpIndex(described, onlySection) {
+  const map = new Map();
+  for (const d of described?.settings || [])
+    if (!onlySection || d.section === onlySection) map.set(`${d.section}|${d.key}`.toLowerCase(), d);
+  return { get: (section, key) => map.get(`${section}|${key}`.toLowerCase()) || null };
+}
+
+const hasHelp = d => d && (d.help || d.notes?.length);
+
+// The help as plain text, for a hover title.
+function helpTitle(d) {
+  if (!hasHelp(d)) return null;
+  const lines = [];
+  const x = d.help;
+  if (x) {
+    if (x.question) lines.push(x.question);
+    if (x.text) lines.push(x.text);
+    if (x.choices.length) lines.push(`Choices: ${x.choices.join(", ")}`);
+    if (x.default !== null && x.default !== undefined) lines.push(`Default: ${x.default}`);
+    if (x.examples.length) lines.push(`Example${x.examples.length > 1 ? "s" : ""}: ${x.examples.join(", ")}`);
+  }
+  for (const n of d.notes || []) lines.push(`Your note: ${n.text}`);
+  return lines.join("\n");
+}
+
+// The help in full: the comment, choices, default, examples, where it comes from, and the user's notes.
+function helpBody(d) {
+  if (!hasHelp(d)) return h("p", { class: "muted" }, "No help: none of the build's files has a comment for this setting.");
+  const x = d.help;
+  const facts = x ? [
+    x.choices.length ? ["Choices", x.choices.join(", ")] : null,
+    x.default !== null && x.default !== undefined ? ["Default", x.default] : null,
+    x.examples.length ? [x.examples.length > 1 ? "Examples" : "Example", x.examples.join(", ")] : null,
+  ].filter(f => f) : [];
+  return h("div", { class: "setting-help" },
+    x?.question ? h("p", { class: "help-q" }, x.question) : null,
+    x?.text ? h("p", { class: "help-text" }, x.text) : null,
+    facts.length ? h("div", { class: "help-facts" }, facts.map(([k, v]) => h("div", {}, h("span", { class: "muted" }, `${k}: `), h("span", { class: "mono" }, v)))) : null,
+    x ? h("div", { class: "help-from" }, "From ", h("span", { title: x.file }, `${shortPath(x.file)}${x.line ? `:${x.line}` : ""}`)) : null,
+    (d.notes || []).map(n => h("div", { class: "help-note" },
+      h("div", {}, h("strong", {}, "Your note"), " ", h("span", { class: "help-from", title: n.file }, `${shortPath(n.file)}:${n.line}`)),
+      h("p", { class: "help-text" }, n.text))));
+}
+
+// A table of settings: the key (hover for its help, ⓘ opens it in full under the row) and the other columns.
+// 'opened' holds the keys whose help is open, so a re-render (filtering) keeps them open.
+function settingsTable(columns, rows, keyOf, helpOf, opened, empty = "None.") {
+  if (!rows.length) return h("p", { class: "muted" }, empty);
+  const body = h("tbody");
+  for (const r of rows) {
+    const key = keyOf(r), d = helpOf(r), id = `${r.__section || ""}|${key}`;
+    const helpRow = h("tr", { class: "help-row", hidden: !opened.has(id) }, h("td", { colspan: columns.length + 1 }, hasHelp(d) ? helpBody(d) : null));
+    const info = hasHelp(d) ? h("button", {
+      type: "button", class: "info", title: "What this setting does",
+      "aria-expanded": String(opened.has(id)),
+      onclick: () => {
+        helpRow.hidden = !helpRow.hidden;
+        info.setAttribute("aria-expanded", String(!helpRow.hidden));
+        helpRow.hidden ? opened.delete(id) : opened.add(id);
+      },
+    }, "i") : null;
+    body.append(h("tr", {},
+      h("td", {}, h("span", { class: "mono", title: helpTitle(d) }, key), d?.notes?.length ? h("span", { class: "note-mark", title: "You left a note on this setting" }, " ✎") : null, info ? " " : null, info),
+      columns.map(c => { const v = c[1](r); return h("td", { class: c[2] || null }, v === null || v === undefined || v === "" ? "–" : v); })));
+    if (info) body.append(helpRow);
+  }
+  return h("div", { class: "table-wrap" }, h("table", { class: "settings" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Key"), columns.map(c => h("th", {}, c[0])))), body));
 }
 
 // The grid map: every region on its grid, one cell per 256 m, coloured by instance; overlapping regions outlined.
@@ -514,10 +594,13 @@ async function doctor() {
 // since the last start.
 async function configExplorer(name, header) {
   const regionsToo = location.hash.endsWith("?regions");
-  const [config, diff] = await Promise.all([
+  const [config, diff, described] = await Promise.all([
     api(`/config/${enc(name)}${regionsToo ? "?regions=1" : ""}`),
     regionsToo ? Promise.resolve(null) : api(`/config/${enc(name)}/diff`).catch(e => ({ error: e.message })),
+    api(`/config/${enc(name)}/describe${regionsToo ? "?regions=1" : ""}`).catch(() => null),
   ]);
+  const help = helpIndex(described);
+  const opened = new Set();
   const filter = h("input", { type: "search", placeholder: "Filter: section, key or value", oninput: () => render(), size: 32 });
   const onlyChanged = h("input", { type: "checkbox", onchange: () => render() });
   const holder = h("div");
@@ -533,12 +616,11 @@ async function configExplorer(name, header) {
     })).filter(s => s.entries.length);
     fill(holder, sections.length ? sections.map(s => [
       h("h2", {}, `[${s.name}]`),
-      table([
-        ["Key", e => h("span", { class: "mono" }, e.key)],
+      settingsTable([
         ["Value", e => h("span", { class: "mono" }, e.value)],
         ["From", e => [from(e.from), e.overridden.length ? h("details", {}, h("summary", {}, `also set in ${e.overridden.length} earlier file${e.overridden.length > 1 ? "s" : ""}`),
           e.overridden.map(o => h("div", {}, from(o), " = ", h("span", { class: "mono" }, o.value)))) : null]],
-      ], s.entries),
+      ], s.entries.map(e => ({ ...e, __section: s.name })), e => e.key, e => help.get(e.__section, e.key), opened),
     ]) : h("p", { class: "muted" }, "Nothing matches."));
   }
   show(header,
@@ -553,6 +635,7 @@ async function configExplorer(name, header) {
       regionsToo ? null : h("label", {}, onlyChanged, "Only values set in more than one file"),
       h("a", { href: regionsToo ? `#/instances/${enc(name)}/config` : `#/instances/${enc(name)}/config?regions` }, regionsToo ? "Show OpenSim.ini" : "Show Regions.ini")),
     h("p", { class: "muted" }, `${config.file}, made from: ${config.layers.join(" → ")}`),
+    described ? h("p", { class: "muted" }, "Hover over a key for what it does, or click ", h("span", { class: "info-mark" }, "i"), " for the full text; ✎ marks your own notes.") : null,
     holder);
   render();
 }
@@ -618,6 +701,34 @@ const act = (label, path, values = {}, kind = "secondary") =>
   h("button", { type: "button", class: kind, onclick: () => runDialog(path, values) }, label);
 const actions = (...buttons) => h("div", { class: "actions" }, buttons);
 const rowActions = (...buttons) => h("span", { class: "row-actions" }, buttons);
+
+// The help for the settings typed into 'config set', 'region set' or 'region defaults set' (#26), under the fields.
+function settingHelpPanel(path, valueOf) {
+  const kind = { "config set": "config", "region set": "region", "region defaults set": "defaults" }[path];
+  if (!kind) return null;
+  const el = h("div", { class: "setting-help-panel", hidden: true });
+  const cache = new Map();
+  let timer = null, last = "";
+  async function load() {
+    const instance = valueOf("--instance")[0];
+    const section = kind === "config" ? valueOf("section")[0] : kind === "region" ? valueOf("region")[0] : "Region Defaults";
+    const keys = [...new Set(valueOf("settings").map(v => v.split("=")[0].trim()).filter(k => k))].slice(0, 8);
+    const sig = JSON.stringify([instance, section, keys]);
+    if (sig === last) return;
+    last = sig;
+    if (!instance || !section || !keys.length) { el.hidden = true; return; }
+    const found = await Promise.all(keys.map(async key => {
+      const url = `/config/${enc(instance)}/describe?section=${enc(section)}&key=${enc(key)}${kind === "config" ? "" : "&regions=1"}`;
+      if (!cache.has(url)) cache.set(url, api(url).then(r => r.settings[0] || null).catch(() => null));
+      return [key, await cache.get(url)];
+    }));
+    if (sig !== last) return;   // the fields changed while this loaded
+    fill(el, h("div", { class: "label" }, "What these settings do"),
+      found.map(([key, d]) => h("div", { class: "help-item" }, h("div", { class: "mono" }, kind === "config" ? `[${section}] ${key}` : key), helpBody(d))));
+    el.hidden = false;
+  }
+  return { el, refresh: () => { clearTimeout(timer); timer = setTimeout(load, 300); } };
+}
 
 // The command as typed at a shell, as the server shows it.
 const quote = a => a.length && /^[\w\-.,:/=@+%]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`;
@@ -727,6 +838,7 @@ async function runDialog(path, values = {}) {
 
   const yes = cmd.options.find(o => o.name === "--yes");
   const argFields = cmd.arguments.map(p => field(p, false));
+  const settingHelp = settingHelpPanel(path, name => fields.find(f => f.p.name === name)?.get() ?? []);
   const optionFields = cmd.options.filter(o => o !== yes).map(p => field(p, true));
   const dryRun = h("input", { type: "checkbox", onchange: update });
   const stdin = cmd.input ? h("input", { type: "password", autocomplete: "new-password", oninput: update }) : null;
@@ -759,6 +871,7 @@ async function runDialog(path, values = {}) {
     preview.textContent = commandLine(out, cmd.needsRoot);
     run.disabled = !cmd.needsRoot && (missing.length > 0 || (confirm && !confirm.checked && !dryRun.checked) || (stdin && !stdin.value && !dryRun.checked));
     run.title = missing.length ? `Still needed: ${missing.join(", ")}` : "";
+    settingHelp?.refresh();
   }
 
   const dialog = h("dialog", { class: "run" },
@@ -788,6 +901,7 @@ async function runDialog(path, values = {}) {
       h("p", { class: "muted" }, cmd.description),
       cmd.needsRoot ? h("p", { class: "notice" }, "This needs root, which the web service does not have: run it on the server.") : null,
       argFields.length ? h("div", { class: "fields" }, argFields) : null,
+      settingHelp?.el,
       optionFields.length ? h("details", { open: optionFields.length <= 4 || cmd.options.some(o => o.required || values[o.name] !== undefined) },
         h("summary", {}, `Options (${optionFields.length})`), h("div", { class: "fields" }, optionFields)) : null,
       stdin ? h("div", { class: "field" }, h("div", { class: "label" }, cmd.input), stdin) : null,
