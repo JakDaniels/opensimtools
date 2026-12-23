@@ -166,3 +166,22 @@ details.wizard-group > summary { list-style: none; }
 details.wizard-group > summary h2 { display: inline; }
 details.wizard-group > summary::before { content: "▸ "; color: var(--muted); }
 details.wizard-group[open] > summary::before { content: "▾ "; }
+
+/* Settings' help (#26) */
+table.settings button.info, .info-mark {
+  display: inline-block; width: 1.05rem; height: 1.05rem; padding: 0; border: 1.5px solid var(--accent); border-radius: 50%;
+  background: none; color: var(--accent); font: italic 700 .72rem/1 Georgia, serif; text-align: center; line-height: .95rem; vertical-align: middle;
+}
+table.settings button.info { cursor: pointer; }
+table.settings button.info[aria-expanded="true"] { background: var(--accent); color: var(--panel); }
+table.settings tr.help-row > td { background: var(--bg); }
+.note-mark { color: var(--muted); }
+.setting-help { max-width: 60rem; }
+.setting-help p { margin: .25rem 0; }
+.help-text { white-space: pre-line; }
+.help-q { font-weight: 600; }
+.help-facts { margin: .3rem 0; }
+.help-from { color: var(--muted); font-size: .8rem; }
+.help-note { margin-top: .5rem; padding-left: .6rem; border-left: 3px solid var(--accent); }
+.setting-help-panel { margin: .6rem 0; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 6px; max-height: 18rem; overflow: auto; }
+.setting-help-panel .help-item + .help-item { margin-top: .7rem; padding-top: .5rem; border-top: 1px solid var(--line); }

@@ -16,6 +16,7 @@ internal static class ConfigCommands
         var command = new Command("config", "An instance's OpenSim configuration, as osctl generates it");
         command.Add(Show(env, globals));
         command.Add(Explain(env, globals));
+        command.Add(Describe(env, globals));
         command.Add(Diff(env, globals));
         command.Add(Generate(env, globals));
         command.Add(Set(env, globals));
@@ -212,9 +213,91 @@ internal static class ConfigCommands
             await env.Out.WriteLineAsync(final is null
                 ? $"=> [{s}] {k} is removed from the result (osctl follows includes itself)"
                 : $"=> [{s}] {k} = {Show(final)}");
+            await WriteHelpAsync(env, SettingHelpIndex.For(globals.Paths(parse), generated), s, k, regions: false);
             return 0;
         });
         return command;
+    }
+
+    internal sealed record HelpJson(string Text, string? Question, IReadOnlyList<string> Choices, string? Default,
+        IReadOnlyList<string> Examples, string File, int Line);
+
+    internal sealed record DescribedSetting(string Section, string Key, HelpJson? Help, IReadOnlyList<SettingNote> Notes);
+
+    internal sealed record Described(string Instance, string File, IReadOnlyList<DescribedSetting> Settings);
+
+    private static Command Describe(CliEnvironment env, GlobalOptions globals)
+    {
+        var instance = InstanceName();
+        var section = new Argument<string?>("section") { Description = "Only this section (a region's name with --regions)", Arity = ArgumentArity.ZeroOrOne };
+        var key = new Argument<string?>("key") { Description = "Only this key; it need not be set", Arity = ArgumentArity.ZeroOrOne };
+        var regions = new Option<bool>("--regions") { Description = "Region settings (Regions.ini) instead" };
+        var json = new Option<bool>("--json") { Description = "Print it as JSON" };
+        var command = new Command("describe",
+            "Show what settings do, from the comments in the build's own ini files, its add-ons' examples and your own notes")
+            { instance, section, key, regions, json };
+        CliApp.SetAction(command, env, async (parse, _) =>
+        {
+            var generated = Generator(globals, parse).Generate(parse.GetRequiredValue(instance));
+            var index = SettingHelpIndex.For(globals.Paths(parse), generated);
+            var s = parse.GetValue(section);
+            var k = parse.GetValue(key);
+            var inRegions = parse.GetValue(regions);
+            var doc = inRegions ? generated.Regions : generated.OpenSim;
+
+            // The settings asked about: one (set or not), a section's, or all that are set.
+            var wanted = k is not null && s is not null
+                ? [(s, doc[s]?.GetEntry(k)?.Key ?? k)]
+                : doc.Sections.Where(x => s is null || x.Name.Equals(s, StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(x => x.Entries.Select(e => (x.Name, e.Key))).ToList();
+            var described = wanted.Select(w =>
+            {
+                var help = inRegions ? index.FindRegion(w.Item2) : index.Find(w.Item1, w.Item2);
+                var notes = inRegions ? index.RegionNotes(w.Item1, w.Item2) : index.Notes(w.Item1, w.Item2);
+                return new DescribedSetting(w.Item1, w.Item2,
+                    help is null ? null : new HelpJson(help.Text, help.Question, help.Choices, help.Default, help.Examples, help.File, help.Line),
+                    notes);
+            }).Where(d => d.Help is not null || d.Notes.Count > 0 || k is not null).ToList();
+
+            if (parse.GetValue(json))
+            {
+                await env.Out.WriteLineAsync(JsonSerializer.Serialize(
+                    new Described(generated.Instance, inRegions ? "Regions.ini" : generated.MainFile, described), CliApp.Json));
+                return 0;
+            }
+            foreach (var d in described)
+            {
+                await env.Out.WriteLineAsync($"[{d.Section}] {d.Key}");
+                if (!await WriteHelpAsync(env, index, d.Section, d.Key, inRegions, indent: "  "))
+                    await env.Out.WriteLineAsync("  No help: none of the files has a comment for it.");
+                await env.Out.WriteLineAsync();
+            }
+            if (described.Count == 0)
+                await env.Out.WriteLineAsync("No help found.");
+            return 0;
+        });
+        return command;
+    }
+
+    /// <summary>A setting's help and the user's notes, as text; false when there are neither.</summary>
+    private static async Task<bool> WriteHelpAsync(CliEnvironment env, SettingHelpIndex index, string section, string key, bool regions, string indent = "")
+    {
+        var help = regions ? index.FindRegion(key) : index.Find(section, key);
+        var notes = regions ? index.RegionNotes(section, key) : index.Notes(section, key);
+        var more = indent + "  ";
+        if (help is not null)
+        {
+            await env.Out.WriteLineAsync($"{indent}Help ({help.File}{(help.Line > 0 ? $":{help.Line}" : "")}):");
+            foreach (var line in help.ToText().Split('\n'))
+                await env.Out.WriteLineAsync(line.Length > 0 ? more + line : "");
+        }
+        foreach (var note in notes)
+        {
+            await env.Out.WriteLineAsync($"{indent}Your note ({note.File}:{note.Line}):");
+            foreach (var line in note.Text.Split('\n'))
+                await env.Out.WriteLineAsync(line.Length > 0 ? more + line : "");
+        }
+        return help is not null || notes.Count > 0;
     }
 
     private static Command Diff(CliEnvironment env, GlobalOptions globals)

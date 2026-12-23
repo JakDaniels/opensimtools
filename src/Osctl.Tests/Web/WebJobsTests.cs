@@ -254,11 +254,18 @@ public sealed class WebWizardTests : IAsyncLifetime
 
     private async Task<(JobRecord Record, string Output)> WaitAsync(JobRecord started)
     {
-        for (var i = 0; i < 200; i++)
+        // Read on from where the last read ended: from 0 each time, a read returns at once once there is output,
+        // and the tries ran out in milliseconds while a step was still running.
+        var output = new System.Text.StringBuilder();
+        long from = 0;
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline)
         {
-            var read = await jobs.ReadAsync(started.Id, 0, TimeSpan.FromMilliseconds(50), CancellationToken.None);
-            if (read!.Value.Record.State != JobRecord.Running)
-                return (read.Value.Record, read.Value.Text);
+            var read = await jobs.ReadAsync(started.Id, from, TimeSpan.FromMilliseconds(200), CancellationToken.None);
+            output.Append(read!.Value.Text);
+            from = read.Value.Next;
+            if (read.Value.Record.State != JobRecord.Running)
+                return (read.Value.Record, output.ToString());
         }
         throw new TimeoutException();
     }

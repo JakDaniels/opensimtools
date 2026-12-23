@@ -36,6 +36,10 @@ internal static class WebApi
         Read(api, "/visitors", r => ["visitors", .. Since(r)]);
         Read(api, "/config/{name}", r => ["config", "show", Name(r, "name"), .. r.Query["regions"] == "1" ? ["--regions"] : Array.Empty<string>()]);
         Read(api, "/config/{name}/diff", r => ["config", "diff", Name(r, "name")]);
+        Read(api, "/config/{name}/describe", r => ["config", "describe", Name(r, "name"),
+            .. r.Query["section"].FirstOrDefault() is { Length: > 0 } section && r.Query["key"].FirstOrDefault() is { Length: > 0 } key
+                ? [Check(section), Check(key)] : Array.Empty<string>(),
+            .. r.Query["regions"] == "1" ? ["--regions"] : Array.Empty<string>()]);
 
         api.MapGet("/logs/{name}", (HttpRequest r, WebServerOptions options) => Guard(() =>
         {
@@ -222,9 +226,12 @@ internal static class WebApi
 
     private static string Name(HttpRequest r, string key) => Check(r.RouteValues[key]?.ToString() ?? "");
 
-    /// <summary>Names as osctl allows them (instances, builds, regions: no leading '-', no '/'), so a URL cannot add an option.</summary>
+    /// <summary>
+    /// Names as osctl allows them (instances, builds, regions: no leading '-' or '@', no '/'), so a URL cannot add an
+    /// option or a response file.
+    /// </summary>
     private static string Check(string name) =>
-        name.Length is > 0 and <= 128 && !name.StartsWith('-') && !name.Contains('/') && !name.Any(char.IsControl)
+        name.Length is > 0 and <= 128 && !name.StartsWith('-') && !name.StartsWith('@') && !name.Contains('/') && !name.Any(char.IsControl)
             ? name
             : throw new BadName(name);
 

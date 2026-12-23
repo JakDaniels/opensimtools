@@ -521,7 +521,25 @@ does. A web feature that needs something the CLI lacks gets it in the CLI first 
 show`, with each value's file and line and the earlier files that set it, to `config diff` and to `configset
 show`). Only the logs are read directly (the end of a large file, a search through all of it, live follow from a
 byte position), as `osctl logs` reads the same files. URL names are checked before they become arguments (no
-leading `-`, no `/`), so none can be taken for an option.
+leading `-` or `@`, no `/`), so none can be taken for an option or a response file.
+
+**Settings' help (#26).** Most settings have a comment above them in OpenSim's own files. `Ini/IniComments.cs` reads
+them as help: the comment lines above a setting, which also cover the settings straight after it (up to a blank line
+or a new comment); a commented-out setting (`; physics = POS`) gets the comment above it too, so a setting
+OpenSim.ini.example documents above a commented-out line is found, and its value becomes an example; OpenSim's
+`;# {Key} {depends} {question} {choices} default` markup gives a question, choices and default; `## …` headings
+are dropped and a leading `*` taken off; a comment block with no settings in it also covers the settings after the
+next single blank line when they have no comment of their own (Regions.ini.example's style). On master this gives
+help for about 84% of the settings an instance has; most of the rest are module wiring in `[Modules]` and the grid
+service sections. `Instances/SettingHelpIndex.cs` gathers it per instance from its build, in order (the first file
+with help wins, a later one only fills in what it lacks): OpenSim.ini.example (Robust.HG.ini.example and
+Robust.ini.example for Robust), OpenSimDefaults.ini, config-include/*.ini, config-include/*.example, then the
+add-ons' example files; region settings from Regions/Regions.ini.example and the per-region add-ons' examples, by
+key alone. A file a release lacks is read from the build's source: a release's `Regions/` is empty. Comments above
+a setting in the user's own files (overrides, a config set's own files, region defaults, region files) are "your
+note". `config describe` prints it (`--json` for the web), `config explain` adds it after the files. In the web: a
+hover title on the key and a circled i that opens the full text under the row (instance Configuration and region
+pages), and a panel in the `config set`, `region set` and `region defaults set` forms for the keys typed.
 
 **Jobs.** Every change is a job: it runs one command (or a wizard's sequence), its output is streamed to the
 browser live (server-sent events) and kept (`/var/lib/osctl/web/jobs/`, pruned after a while), so a long build,

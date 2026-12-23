@@ -4,6 +4,8 @@
 using Osctl.Ini;
 using Osctl.Instances;
 
+using System.Text.Json;
+
 namespace Osctl.Tests.Instances;
 
 public class ConfigGeneratorTests
@@ -188,6 +190,41 @@ public class ConfigGeneratorTests
         var secret = await f.Ok("config", "explain", "Test1", "Estates", "DefaultEstateOwnerPassword");
         Assert.Contains(SecretMask.Hidden, secret);
         Assert.Equal(1, (await f.Osctl("config", "explain", "Test1", "Nowhere", "nothing")).Exit);
+    }
+
+    [Fact]
+    public async Task DescribeGivesTheBuildsCommentsAndTheUsersNotes()
+    {
+        using var f = await WithInstance();
+        // Comments in the build's own files (same settings as the fixture's, so the configuration is unchanged).
+        File.WriteAllText(Path.Combine(f.Bin, "OpenSim.ini.example"),
+            "[Startup]\n    ;# {physics} {} {Physics engine} {ubODE BulletSim} ubODE\n    ;; Which engine moves things\n    physics = BulletSim\n" +
+            "[Architecture]\n    Include-Architecture = \"config-include/Standalone.ini\"\n");
+        Directory.CreateDirectory(Path.Combine(f.Bin, "Regions"));
+        File.WriteAllText(Path.Combine(f.Bin, "Regions", "Regions.ini.example"), "[Test]\n; * How many avatars\nMaxAgents = 100\n");
+        f.Write("etc/osctl/overrides/10-all.ini", "[Startup]\n    ; Our grid needs this\n    MaxPoolThreads = 100\n");
+        f.Write("etc/osctl/instances/Test1/region-defaults.ini", "[Region Defaults]\n; everyone gets 40\nMaxAgents = 40\n");
+
+        var physics = await f.Ok("config", "describe", "Test1", "Startup", "physics");
+        Assert.Contains("Physics engine", physics);
+        Assert.Contains("Which engine moves things", physics);
+        Assert.Contains("Choices: ubODE, BulletSim", physics);
+        var explain = await f.Ok("config", "explain", "Test1", "Startup", "MaxPoolThreads");
+        Assert.Contains("Your note (", explain);
+        Assert.Contains("Our grid needs this", explain);
+
+        var json = JsonDocument.Parse(await f.Ok("config", "describe", "Test1", "--json")).RootElement;
+        var listed = json.GetProperty("settings").EnumerateArray().ToList();
+        Assert.Contains(listed, d => d.GetProperty("key").GetString() == "physics" && d.GetProperty("help").GetProperty("default").GetString() == "ubODE");
+        Assert.DoesNotContain(listed, d => d.GetProperty("key").GetString() == "crash_dir");   // no help, no note: left out
+
+        var region = JsonDocument.Parse(await f.Ok("config", "describe", "Test1", "Welcome", "MaxAgents", "--regions", "--json")).RootElement
+            .GetProperty("settings")[0];
+        Assert.Equal("How many avatars", region.GetProperty("help").GetProperty("text").GetString());
+        Assert.Equal("everyone gets 40", region.GetProperty("notes")[0].GetProperty("text").GetString());
+
+        // A key that is not set still gets its help (the "Override a setting" form asks before it is set).
+        Assert.Contains("No help", await f.Ok("config", "describe", "Test1", "Startup", "NotAThing"));
     }
 
     [Fact]
