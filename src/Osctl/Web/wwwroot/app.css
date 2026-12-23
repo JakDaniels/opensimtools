@@ -162,3 +162,7 @@ ol.steps li { margin: .3rem 0; }
 ol.steps li.bad code { color: var(--bad); }
 .s-pending, .s-skipped { color: var(--muted); }
 a.button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+details.wizard-group > summary { list-style: none; }
+details.wizard-group > summary h2 { display: inline; }
+details.wizard-group > summary::before { content: "▸ "; color: var(--muted); }
+details.wizard-group[open] > summary::before { content: "▾ "; }
