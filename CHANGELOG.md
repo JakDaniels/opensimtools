@@ -5,6 +5,8 @@ the Unreleased section into the release notes.
 
 ## Unreleased
 
+## 0.7.2 (2026-12-23)
+
 - Help for OpenSim settings, from the comments in the build's own ini files and its add-ons' examples, plus your own notes above settings: `osctl config describe`, at the end of `config explain`, and in the web interface (hover over a key or click its i on an instance's Configuration tab and a region's page; the setting forms show it for what you type).
 
 ## 0.7.1 (2026-12-23)
